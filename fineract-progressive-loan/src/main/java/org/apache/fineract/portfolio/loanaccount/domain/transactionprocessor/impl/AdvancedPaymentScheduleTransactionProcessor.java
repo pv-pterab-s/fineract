@@ -359,7 +359,7 @@ public class AdvancedPaymentScheduleTransactionProcessor extends AbstractLoanRep
         final PeriodFrequencyType repaymentFrequency = lastActiveReAgeTransaction.map(t -> t.getLoanReAgeParameter().getFrequencyType())
                 .orElse(loan.getLoanProductRelatedDetail().getRepaymentPeriodFrequencyType());
         final ChronoUnit repaymentFrequencyChronoUnit = resolveChronoUnit(repaymentFrequency);
-        boolean canUseEmiCalculator = !reAgeAlreadyProcessed || loan.isInterestBearingAndInterestRecalculationEnabled();
+        boolean canUseEmiCalculator = loan.isInterestBearingAndInterestRecalculationEnabled();
 
         if (canUseEmiCalculator && targetExistsInScheduleModel && !isStalePreReAgeVariation) {
             final LoanApplicationTerms loanApplicationTerms = new LoanApplicationTerms.Builder() //
