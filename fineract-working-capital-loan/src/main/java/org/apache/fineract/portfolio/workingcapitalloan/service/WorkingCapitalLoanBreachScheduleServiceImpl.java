@@ -31,7 +31,7 @@ import org.apache.fineract.infrastructure.core.service.DateUtils;
 import org.apache.fineract.infrastructure.core.service.MathUtil;
 import org.apache.fineract.organisation.monetary.domain.Money;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
-import org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionType;
+import org.apache.fineract.portfolio.workingcapitalloan.data.TransactionDateAndAmountHolder;
 import org.apache.fineract.portfolio.workingcapitalloan.data.WorkingCapitalLoanBreachScheduleData;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoan;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachAction;
@@ -58,7 +58,6 @@ public class WorkingCapitalLoanBreachScheduleServiceImpl implements WorkingCapit
     private final WorkingCapitalLoanBreachScheduleMapper mapper;
     private final WorkingCapitalLoanRepository loanRepository;
     private final WorkingCapitalLoanBreachActionRepository breachActionRepository;
-    private final WorkingCapitalLoanActiveBreachResetResolver activeBreachResetResolver;
     private final WorkingCapitalLoanTransactionRepository transactionRepository;
 
     @Override
@@ -148,22 +147,21 @@ public class WorkingCapitalLoanBreachScheduleServiceImpl implements WorkingCapit
 
     @Override
     public void applyRepayment(final Long loanId, final LocalDate transactionDate, final BigDecimal amount) {
-        if (loanId == null || transactionDate == null || amount == null) {
-            return;
-        }
         if (isBreachEvaluationDisabled(loanId, DateUtils.getBusinessLocalDate())) {
             log.debug("Skipping breach schedule repayment update for WC loan {} - breach evaluation is disabled", loanId);
             return;
         }
-        final Optional<LocalDate> lastResetDate = activeBreachResetResolver.findLatestActiveResetDate(loanId);
-        if (lastResetDate.isPresent() && transactionDate.isBefore(lastResetDate.get())) {
-            log.debug("Ignoring backdated repayment on {} for WC loan {} breach schedule (last reset on {})", transactionDate, loanId,
-                    lastResetDate.get());
-            return;
-        }
+
         final Optional<WorkingCapitalLoanBreachSchedule> currentPeriod = repository
                 .findByLoanIdAndFromDateLessThanEqualAndToDateGreaterThanEqual(loanId, transactionDate, transactionDate);
-        currentPeriod.ifPresent(period -> applyRepayment(period, amount, loanId));
+        currentPeriod.ifPresent(period -> {
+            if (period.getReset()) {
+                log.debug("Ignoring repayment on breach schedule id:{} for WC loan id:{} due to reset", period.getId(),
+                        period.getLoan().getId());
+            } else {
+                applyRepayment(period, amount, loanId);
+            }
+        });
     }
 
     private void applyRepayment(final WorkingCapitalLoanBreachSchedule period, BigDecimal payAmount, Long loanId) {
@@ -173,7 +171,6 @@ public class WorkingCapitalLoanBreachScheduleServiceImpl implements WorkingCapit
         if (period.getOutstandingAmount().compareTo(BigDecimal.ZERO) == 0) {
             period.setBreach(false);
         }
-        repository.saveAndFlush(period);
         log.debug("Applied repayment of {} to Breach Schedule period {} for WC loan {}", payAmount, period.getPeriodNumber(), loanId);
     }
 
@@ -306,32 +303,51 @@ public class WorkingCapitalLoanBreachScheduleServiceImpl implements WorkingCapit
     }
 
     @Override
-    public void reEvaluateAfterEnable(final WorkingCapitalLoan loan, final LocalDate enableDate) {
-        final Optional<WorkingCapitalBreach> breachOpt = getBreachConfig(loan);
-        if (breachOpt.isEmpty()) {
+    public void reprocessDelinquencySchedule(final WorkingCapitalLoan loan) {
+        final LocalDate businessDate = DateUtils.getBusinessLocalDate();
+        generateNextPeriodIfNeeded(loan, businessDate);
+        List<WorkingCapitalLoanBreachSchedule> breachPeriods = resetAllPeriodsForReprocessing(loan.getId());
+
+        final List<TransactionDateAndAmountHolder> transactionDateAndAmountHolderList = transactionRepository
+                .fetchTransactionDateAndAmount();
+        if (transactionDateAndAmountHolderList.isEmpty()) {
+            breachPeriods.forEach(period -> {
+                recomputeBreach(period, businessDate);
+            });
             return;
         }
-        generateNextPeriodIfNeeded(loan, enableDate);
-        final List<WorkingCapitalLoanBreachSchedule> periods = repository.findByLoanIdOrderByPeriodNumberAsc(loan.getId());
-        final Optional<LocalDate> lastResetDate = activeBreachResetResolver.findLatestActiveResetDate(loan.getId());
-        periods.stream().filter(period -> isNotNullifiedByActiveReset(period, lastResetDate)).forEach(period -> {
-            rebuildPaidAmountFromTransactions(period, lastResetDate);
-            recomputeBreach(period, enableDate);
+
+        List<TransactionDateAndAmountHolder> remappedTransactionDateAndAmountHolderList = new ArrayList<>();
+        breachPeriods.forEach(period -> {
+            BigDecimal sumAmount = transactionDateAndAmountHolderList.stream().parallel()
+                    .filter(holder -> DateUtils.isDateInRangeInclusive(holder.transactionDate(), period.getFromDate(), period.getToDate()))
+                    .map(TransactionDateAndAmountHolder::transactionAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+            remappedTransactionDateAndAmountHolderList.add(new TransactionDateAndAmountHolder(period.getToDate(), sumAmount));
         });
-        repository.saveAll(periods);
-        log.debug("Re-evaluated breach schedule for WC loan {} after enable as of {}", loan.getId(), enableDate);
+
+        remappedTransactionDateAndAmountHolderList.forEach(transactionDateAndAmountHolder -> {
+            applyRepayment(loan.getId(), transactionDateAndAmountHolder.transactionDate(),
+                    transactionDateAndAmountHolder.transactionAmount());
+        });
+
+        evaluateExpiredPeriods(loan, breachPeriods);
     }
 
-    private boolean isNotNullifiedByActiveReset(final WorkingCapitalLoanBreachSchedule period, final Optional<LocalDate> lastResetDate) {
-        return lastResetDate.map(resetDate -> !period.getToDate().isBefore(resetDate)).orElse(true);
+    private List<WorkingCapitalLoanBreachSchedule> resetAllPeriodsForReprocessing(final Long loanId) {
+        final List<WorkingCapitalLoanBreachSchedule> periods = repository.findByLoanIdOrderByPeriodNumberAsc(loanId);
+        for (final WorkingCapitalLoanBreachSchedule period : periods) {
+            period.setPaidAmount(BigDecimal.ZERO);
+            period.setOutstandingAmount(period.getMinPaymentAmount());
+            period.setBreach(null);
+        }
+        return periods;
     }
 
-    private void rebuildPaidAmountFromTransactions(final WorkingCapitalLoanBreachSchedule period, final Optional<LocalDate> lastResetDate) {
-        final LocalDate fromDate = lastResetDate.filter(resetDate -> resetDate.isAfter(period.getFromDate())).orElse(period.getFromDate());
-        final BigDecimal paidAmount = transactionRepository.sumBreachRelevantPaid(period.getLoan().getId(),
-                LoanTransactionType.getRepaymentLikeTransactionTypes(), fromDate, period.getToDate());
-        period.setPaidAmount(paidAmount);
-        period.setOutstandingAmount(period.getMinPaymentAmount().subtract(paidAmount).max(BigDecimal.ZERO));
+    private void evaluateExpiredPeriods(WorkingCapitalLoan loan, List<WorkingCapitalLoanBreachSchedule> breachPeriods) {
+        breachPeriods.stream().filter(period -> period.getBreach() == null).toList().forEach(period -> {
+            boolean criteriaMet = period.getPaidAmount().compareTo(period.getMinPaymentAmount()) >= 0;
+            period.setBreach(criteriaMet);
+        });
     }
 
     private void recomputeBreach(final WorkingCapitalLoanBreachSchedule period, final LocalDate businessDate) {
