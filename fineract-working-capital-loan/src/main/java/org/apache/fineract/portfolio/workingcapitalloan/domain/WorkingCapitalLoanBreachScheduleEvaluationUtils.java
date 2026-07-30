@@ -41,4 +41,14 @@ public final class WorkingCapitalLoanBreachScheduleEvaluationUtils {
                 .max(Comparator.comparingInt(period -> period.getPeriodNumber() != null ? period.getPeriodNumber() : Integer.MIN_VALUE));
     }
 
+    public static LocalDate calculateToDate(final LocalDate fromDate, final Integer frequency,
+            final WorkingCapitalLoanPeriodFrequencyType frequencyType) {
+        return switch (frequencyType) {
+            case DAYS -> fromDate.plusDays(frequency - 1);
+            case WEEKS -> fromDate.plusWeeks(frequency).minusDays(1);
+            case MONTHS -> fromDate.plusMonths(frequency).minusDays(1);
+            case YEARS -> fromDate.plusYears(frequency).minusDays(1);
+        };
+    }
+
 }
