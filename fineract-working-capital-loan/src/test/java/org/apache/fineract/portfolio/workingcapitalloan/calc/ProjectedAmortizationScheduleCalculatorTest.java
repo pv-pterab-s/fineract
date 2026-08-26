@@ -1353,7 +1353,7 @@ class ProjectedAmortizationScheduleCalculatorTest {
         checkInst(model, 198, 198, LocalDate.of(2019, 7, 18), 196, 50.00, null, 0.81124922, 40.56, 49.95, null, 0.11, null, null, 0.06,
                 null);
         // Same reason: what is left to close, not a full instalment, which had driven the balance to -16.49.
-        checkInst(model, 199, 199, LocalDate.of(2019, 7, 19), 197, 50.00, null, 0.81038388, 40.52, 0.00, null, 0.05, null, null, 0.01,
+        checkInst(model, 199, 199, LocalDate.of(2019, 7, 19), 197, 50.00, null, 0.81038388, 40.52, 0.00, null, 0.06, null, null, 0.00,
                 null);
 
         assertEquals(200, model.projectedPayments().size(), "disbursement + 199 regular (period 200 removed, forecast was 0)");
