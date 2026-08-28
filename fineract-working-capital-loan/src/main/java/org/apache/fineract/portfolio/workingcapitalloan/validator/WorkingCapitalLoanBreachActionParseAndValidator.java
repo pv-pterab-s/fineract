@@ -394,7 +394,7 @@ public class WorkingCapitalLoanBreachActionParseAndValidator extends ParseAndVal
                 : details.getBreachStartType();
         final Optional<LocalDate> anchorDate = WorkingCapitalLoanBreachStartType.LOAN_CREATION.equals(breachStartType)
                 ? Optional.ofNullable(workingCapitalLoan.getSubmittedOnDate())
-                : firstActualDisbursementDate(workingCapitalLoan);
+                : Optional.ofNullable(workingCapitalLoan.getFirstActualDisbursementDate());
         return anchorDate.map(anchor -> anchor.plusDays(getBreachGraceDays(workingCapitalLoan)));
     }
 
