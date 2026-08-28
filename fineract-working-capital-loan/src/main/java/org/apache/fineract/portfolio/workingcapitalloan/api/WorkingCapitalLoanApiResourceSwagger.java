@@ -281,6 +281,9 @@ public final class WorkingCapitalLoanApiResourceSwagger {
         @Schema(description = "Loan summary: principal / fee / penalty totals, income recognition and aggregates")
         public GetWorkingCapitalLoanSummary summary;
 
+        @Schema(example = "2024-01-14", description = "Date on which loan was overpaid otherwise null")
+        public LocalDate overpaidOnDate;
+
         @Schema(description = "Working Capital Loan charge")
         public static final class GetWorkingCapitalLoanCharge {
 
