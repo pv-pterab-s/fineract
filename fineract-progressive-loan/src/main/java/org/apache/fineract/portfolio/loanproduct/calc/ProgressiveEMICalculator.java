@@ -1875,6 +1875,27 @@ public final class ProgressiveEMICalculator implements EMICalculator {
                     ip.setRateFactor(BigDecimal.ZERO);
                     ip.setRateFactorTillPeriodDueDate(BigDecimal.ZERO);
                 }));
+
+        // Fixed interest (e.g. equal-amortization re-aged periods) bypasses rate factors entirely, so unlike the
+        // rate-factor-based interest truncated above, it is otherwise counted as fully due from day one of its
+        // period regardless of targetDate. Scale it: nothing for periods that haven't started yet,
+        // and the day-prorated amount for the period targetDate falls in, so it grows day by day like everything
+        // else instead of jumping to the period's full amount immediately.
+        scheduleModelCopy.repaymentPeriods().forEach(rp -> {
+            if (rp.getFixedInterest().isGreaterThanZero()) {
+                if (!targetDate.isAfter(rp.getFromDate())) {
+                    rp.setFixedInterest(rp.getZero());
+                } else if (targetDate.isBefore(rp.getDueDate())) {
+                    long totalDays = DateUtils.getDifferenceInDays(rp.getFromDate(), rp.getDueDate());
+                    long elapsedDays = DateUtils.getDifferenceInDays(rp.getFromDate(), targetDate);
+                    if (totalDays > 0) {
+                        rp.setFixedInterest(Money.of(rp.getZero().getCurrencyData(),
+                                BigDecimal.valueOf(elapsedDays).divide(BigDecimal.valueOf(totalDays), scheduleModelCopy.mc())
+                                        .multiply(rp.getFixedInterest().getAmount(), scheduleModelCopy.mc())));
+                    }
+                }
+            }
+        });
     }
 
     private Optional<RepaymentPeriod> getPeriodWithUnrecognizedInterest(RepaymentPeriod lastUnpaidRepaymentPeriod,
