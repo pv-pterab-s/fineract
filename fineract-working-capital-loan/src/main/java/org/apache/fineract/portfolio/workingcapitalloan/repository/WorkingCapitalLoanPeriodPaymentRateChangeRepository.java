@@ -36,4 +36,6 @@ public interface WorkingCapitalLoanPeriodPaymentRateChangeRepository
      * be backdated.
      */
     List<WorkingCapitalLoanPeriodPaymentRateChange> findByWorkingCapitalLoanIdAndReversedFalse(Long loanId);
+
+    long deleteByWorkingCapitalLoanId(Long workingCapitalLoanId);
 }

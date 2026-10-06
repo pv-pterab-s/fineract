@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -46,6 +47,7 @@ import org.apache.fineract.portfolio.loanaccount.domain.LoanStatus;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionType;
 import org.apache.fineract.portfolio.workingcapitalloan.accounting.WorkingCapitalLoanAccountingProcessor;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoan;
+import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanEvent;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanLifecycleStateMachine;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanTransaction;
 import org.apache.fineract.portfolio.workingcapitalloan.repository.WorkingCapitalLoanRepository;
@@ -57,6 +59,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -87,6 +90,8 @@ public class WorkingCapitalLoanUndoDisbursalTest {
     private WorkingCapitalLoanDiscountFeeAmortizationService discountFeeAmortizationService;
     @Mock
     private WorkingCapitalLoanAdjustTransactionEventPublisher adjustTransactionEventPublisher;
+    @Mock
+    private WorkingCapitalLoanUndoDisbursalCleanupService undoDisbursalCleanupService;
 
     @Mock
     private WorkingCapitalLoan loan;
@@ -171,6 +176,22 @@ public class WorkingCapitalLoanUndoDisbursalTest {
         }
         verify(accountingProcessor).postReversalJournalEntries(loan, disbursement);
         verify(transactionRepository).saveAll(List.of(disbursement));
+    }
+
+    @Test
+    public void undoDisbursalDiscardsTheDisbursementDerivedStateOnceTheLoanIsBackInApprovedState() {
+        final WorkingCapitalLoanTransaction disbursement = transaction(LoanTransactionType.DISBURSEMENT, false);
+        when(transactionRepository.findByWcLoan_IdOrderByTransactionDateAscIdAsc(LOAN_ID)).thenReturn(List.of(disbursement));
+
+        writePlatformService.undoDisbursal(LOAN_ID, command);
+
+        // The clean-up re-projects the amortization schedule from the approved state, so the status transition and
+        // the principal fallback must already be in place, and the loan is saved after it.
+        final InOrder order = inOrder(stateMachine, loanProductRelatedDetails, undoDisbursalCleanupService, loanRepository);
+        order.verify(stateMachine).transition(any(WorkingCapitalLoanEvent.class), any(WorkingCapitalLoan.class), any(LocalDate.class));
+        order.verify(loanProductRelatedDetails).setPrincipal(any());
+        order.verify(undoDisbursalCleanupService).discardDisbursementDerivedState(loan);
+        order.verify(loanRepository).saveAndFlush(loan);
     }
 
     private static WorkingCapitalLoanTransaction transaction(final LoanTransactionType type, final boolean reversed) {

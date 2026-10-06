@@ -45,4 +45,5 @@ public interface WorkingCapitalLoanDelinquencyActionRepository extends JpaReposi
             """)
     boolean isDelinquencyDisabledAsOf(@Param("loanId") Long loanId, @Param("date") LocalDate date);
 
+    long deleteByWorkingCapitalLoanId(Long workingCapitalLoanId);
 }

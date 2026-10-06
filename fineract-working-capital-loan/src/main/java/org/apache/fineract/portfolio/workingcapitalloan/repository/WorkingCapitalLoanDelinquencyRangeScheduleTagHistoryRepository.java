@@ -38,4 +38,6 @@ public interface WorkingCapitalLoanDelinquencyRangeScheduleTagHistoryRepository
     List<WorkingCapitalLoanDelinquencyRangeScheduleTagHistory> findByLoanIdOrderByAddedOnDateDesc(Long loanId);
 
     List<WorkingCapitalLoanDelinquencyRangeScheduleTagHistory> findByLoanIdAndLiftedOnDateIsNull(Long loanId);
+
+    long deleteByLoanId(Long loanId);
 }

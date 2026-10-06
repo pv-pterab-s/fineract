@@ -107,6 +107,14 @@ public class WorkingCapitalLoanBreachScheduleServiceImpl implements WorkingCapit
     }
 
     @Override
+    public boolean removeSchedule(final WorkingCapitalLoan loan) {
+        final long removed = repository.deleteByLoanId(loan.getId());
+        repository.flush();
+        log.debug("Removed {} breach schedule period(s) of WC loan {}", removed, loan.getId());
+        return removed > 0;
+    }
+
+    @Override
     public boolean generateNextPeriodIfNeeded(final WorkingCapitalLoan loan, final LocalDate businessDate) {
         final Optional<WorkingCapitalBreach> breachOpt = getBreachConfig(loan);
         if (breachOpt.isEmpty()) {

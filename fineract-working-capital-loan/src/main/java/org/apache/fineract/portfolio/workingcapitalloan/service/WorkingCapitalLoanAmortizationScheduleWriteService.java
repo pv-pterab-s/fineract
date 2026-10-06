@@ -52,7 +52,20 @@ public interface WorkingCapitalLoanAmortizationScheduleWriteService {
 
     void generateAndSaveAmortizationScheduleOnApproval(WorkingCapitalLoan loan);
 
+    /**
+     * Discards the schedule the disbursement calculated and projects a new one from the approved state: approved
+     * principal, approved discount and expected disbursement date. Nothing the disbursement-time model carried (rate
+     * changes, payments, acknowledged periods) survives; the caller is expected to have removed the loan's rate changes
+     * already, so the two records cannot disagree.
+     */
     void regenerateAmortizationScheduleOnUndoDisbursal(WorkingCapitalLoan loan);
+
+    /**
+     * Discards the schedule the approval calculated and projects a new one from the submitted state: proposed
+     * principal, proposed discount and expected disbursement date. Must run after the loan has been put back to
+     * submitted, because the projection reads the state to pick which principal and discount apply.
+     */
+    void regenerateAmortizationScheduleOnUndoApproval(WorkingCapitalLoan loan);
 
     void applyRepayment(WorkingCapitalLoan loan, LocalDate transactionDate, BigDecimal repaymentAmount);
 

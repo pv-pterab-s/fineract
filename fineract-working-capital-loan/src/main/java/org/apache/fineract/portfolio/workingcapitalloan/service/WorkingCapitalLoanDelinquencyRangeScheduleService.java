@@ -34,6 +34,12 @@ public interface WorkingCapitalLoanDelinquencyRangeScheduleService {
 
     boolean hasSchedule(Long loanId);
 
+    /**
+     * Deletes every delinquency range period of the loan together with the range delinquency tags that reference them.
+     * Returns whether any period was there to delete.
+     */
+    boolean removeSchedule(WorkingCapitalLoan loan);
+
     void applyRepayment(WorkingCapitalLoan loan, LocalDate transactionDate, BigDecimal amount);
 
     void applyRepaymentUndo(WorkingCapitalLoan loan, LocalDate businessDate, BigDecimal amount);

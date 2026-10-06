@@ -32,4 +32,6 @@ public interface WorkingCapitalLoanNearBreachActionRepository extends JpaReposit
 
     Optional<WorkingCapitalLoanNearBreachAction> findTopByWorkingCapitalLoanIdAndActionOrderByIdDesc(Long loanId,
             NearBreachActionType action);
+
+    long deleteByWorkingCapitalLoanId(Long workingCapitalLoanId);
 }

@@ -122,6 +122,23 @@ class WorkingCapitalLoanBreachScheduleServiceImplTest {
         MoneyHelper.clearCacheForTenant("default");
     }
 
+    @Test
+    void removeScheduleDeletesEveryPeriodAndReportsWhetherAnyWasThere() {
+        when(repository.deleteByLoanId(LOAN_ID)).thenReturn(2L);
+
+        assertTrue(underTest.removeSchedule(loan));
+
+        verify(repository).deleteByLoanId(LOAN_ID);
+        verify(repository).flush();
+    }
+
+    @Test
+    void removeScheduleOnALoanWithoutPeriodsReportsNothingRemoved() {
+        when(repository.deleteByLoanId(LOAN_ID)).thenReturn(0L);
+
+        assertFalse(underTest.removeSchedule(loan));
+    }
+
     private WorkingCapitalLoanBreachSchedule period(final int periodNumber, final LocalDate fromDate, final LocalDate toDate,
             final BigDecimal minPaymentAmount, final BigDecimal paidAmount, final BigDecimal outstandingAmount) {
         final WorkingCapitalLoanBreachSchedule period = new WorkingCapitalLoanBreachSchedule();
