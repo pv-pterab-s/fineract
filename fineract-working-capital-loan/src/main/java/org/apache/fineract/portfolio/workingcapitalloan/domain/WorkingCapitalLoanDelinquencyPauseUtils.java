@@ -58,12 +58,38 @@ public final class WorkingCapitalLoanDelinquencyPauseUtils {
     }
 
     /**
-     * Extends an inclusive period end date by the recorded pauses. See
-     * {@link WorkingCapitalLoanPausePeriodUtils#applyPauses} for the rule.
+     * Start dates of the active resets that started a new period. A reset that only flags the periods before it leaves
+     * the geometry untouched and is therefore not a cut.
+     */
+    public static List<LocalDate> activeRestartResetDates(final List<WorkingCapitalLoanDelinquencyAction> actions) {
+        if (actions == null) {
+            return List.of();
+        }
+        return actions.stream().filter(Objects::nonNull) //
+                .filter(action -> DelinquencyAction.RESET.equals(action.getAction()) && action.getEndDate() == null) //
+                .filter(action -> Boolean.TRUE.equals(action.getStartNewPeriod())) //
+                .map(WorkingCapitalLoanDelinquencyAction::getStartDate) //
+                .filter(Objects::nonNull) //
+                .toList();
+    }
+
+    /**
+     * The bounds of a period after the recorded pauses, holding its start in place when an active reset began it. See
+     * {@link WorkingCapitalLoanPausePeriodUtils#applyPauses(LocalDate, LocalDate, List, List)} for the rule, shared
+     * with the breach schedule.
+     */
+    public static WorkingCapitalLoanPeriodBounds applyRecordedPauses(final LocalDate fromDate, final LocalDate baseToDate,
+            final List<WorkingCapitalLoanDelinquencyAction> actions) {
+        return WorkingCapitalLoanPausePeriodUtils.applyPauses(fromDate, baseToDate, toEffectivePauses(actions),
+                activeRestartResetDates(actions));
+    }
+
+    /**
+     * Extends an inclusive period end date by the recorded pauses. See {@link #applyRecordedPauses} for the rule.
      */
     public static LocalDate extendToDateByRecordedPauses(final LocalDate fromDate, final LocalDate baseToDate,
             final List<WorkingCapitalLoanDelinquencyAction> actions) {
-        return WorkingCapitalLoanPausePeriodUtils.extendToDate(fromDate, baseToDate, toEffectivePauses(actions));
+        return applyRecordedPauses(fromDate, baseToDate, actions).toDate();
     }
 
     /**
