@@ -1067,6 +1067,7 @@ Feature: Working Capital Loan Credit Balance Refund
       | ASSET     | 112601       | Loans Receivable          | 1000.0 |        |
       | LIABILITY | 145023       | Suspense/Clearing account |        | 1000.0 |
 
+  @TestRailId:C127981
   Scenario: Verify that a credit balance refund dated before the last repayment or credit balance refund is rejected
     When Admin sets the business date to "01 January 2026"
     And Admin creates a client with random data
@@ -1110,6 +1111,7 @@ Feature: Working Capital Loan Credit Balance Refund
       | timeline.closedOnDate       | 2026-01-05 |
       | timeline.actualMaturityDate | 2026-01-05 |
 
+  @TestRailId:C127982
   Scenario: Verify that undoing a repayment before a backdated credit balance refund replays the refund and re-injects the over-refunded excess as principal
     When Admin sets the business date to "01 January 2026"
     And Admin creates a client with random data

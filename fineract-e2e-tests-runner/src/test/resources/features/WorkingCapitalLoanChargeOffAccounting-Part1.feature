@@ -584,6 +584,7 @@ Feature: Working Capital Charge-Off Accounting Entries - Part1
       | LIABILITY | 145023       | Suspense/Clearing account |       | 100.0  |
     Then Working Capital loan status will be "CLOSED_OBLIGATIONS_MET"
 
+  @TestRailId:C127980
   Scenario: Verify Working Capital charge-off accounting - backdated CBR is rejected before the charge-off date and accepted after it
     Given Admin sets the business date to "01 January 2026"
     And Admin creates a client with random data and creates-approves-disburses a working capital loan with the following data:

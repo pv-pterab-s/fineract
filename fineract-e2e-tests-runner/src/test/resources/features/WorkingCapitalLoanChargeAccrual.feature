@@ -928,6 +928,7 @@ Feature: Working Capital Loan Charge Accrual
     And Customer makes credit balance refund on "05 September 2028" with 60.0 transaction amount on Working Capital loan
     Then Working Capital loan status will be "CLOSED_OBLIGATIONS_MET"
 
+  @TestRailId:C127979
   Scenario: Verify Working Capital - a backdated full credit balance refund closes the loan on its own date without a second closure accrual
     Given Admin sets the business date to "01 September 2028"
     And Admin creates a client with random data and creates-approves-disburses a working capital loan with the following data:
