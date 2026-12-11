@@ -2184,7 +2184,7 @@ public class SavingsAccount extends AbstractAuditableWithUTCDateTimeCustom<Long>
             }
         }
 
-        if (transactionToUndo == null) {
+        if (transactionToUndo == null || transactionToUndo.isReversed()) {
             throw new SavingsAccountTransactionNotFoundException(this.getId(), transactionId);
         }
 
@@ -2212,7 +2212,7 @@ public class SavingsAccount extends AbstractAuditableWithUTCDateTimeCustom<Long>
             }
         }
 
-        if (transactionToUndo == null) {
+        if (transactionToUndo == null || transactionToUndo.isReversed()) {
             throw new SavingsAccountTransactionNotFoundException(this.getId(), transactionId);
         }
 
