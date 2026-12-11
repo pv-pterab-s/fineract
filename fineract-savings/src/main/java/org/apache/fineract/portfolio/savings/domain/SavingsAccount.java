@@ -1399,7 +1399,9 @@ public class SavingsAccount extends AbstractAuditableWithUTCDateTimeCustom<Long>
                             .resource(depositAccountType().resourceName() + transactionAction);
                     if (!this.allowOverdraft) {
                         baseDataValidator.reset().failWithCodeNoParameterAddedToErrorCode("results.in.balance.going.negative");
-                    } else if (isBalanceCheckedOnTransactionDate(transaction)) {
+                    } else if (isBalanceCheckedOnTransactionDate(transaction) && !transaction.isForceTransaction()) {
+                        // a force withdrawal may have gone past the overdraft limit when it was made, within the force
+                        // withdrawal limit, so it is not checked again here
                         throw new InsufficientAccountBalanceException("transactionAmount", getAccountBalance(), null, transactionAmount);
                     }
                     if (!dataValidationErrors.isEmpty()) {

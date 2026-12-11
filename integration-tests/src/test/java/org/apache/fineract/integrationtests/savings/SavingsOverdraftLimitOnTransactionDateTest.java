@@ -24,8 +24,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import org.apache.fineract.client.feign.util.CallFailedRuntimeException;
+import org.apache.fineract.client.models.GlobalConfigurationPropertyData;
 import org.apache.fineract.client.models.PostSavingsAccountBulkReversalTransactionsRequest;
 import org.apache.fineract.client.models.PostSavingsProductsRequest;
+import org.apache.fineract.client.models.PutGlobalConfigurationsRequest;
+import org.apache.fineract.infrastructure.configuration.api.GlobalConfigurationConstants;
 import org.apache.fineract.integrationtests.client.feign.FeignSavingsTestBase;
 import org.apache.fineract.integrationtests.client.feign.modules.SavingsRequestBuilders;
 import org.apache.fineract.integrationtests.client.feign.modules.SavingsTestValidators;
@@ -103,6 +106,31 @@ class SavingsOverdraftLimitOnTransactionDateTest extends FeignSavingsTestBase {
             deposit(savingsId, "500", "01 February 2026");
             withdraw(savingsId, "100", "01 February 2026");
         });
+    }
+
+    @Test
+    void forceWithdrawalPastTheLimitDoesNotBlockUndoingALaterTransaction() {
+        final GlobalConfigurationPropertyData original = globalConfigurationHelper
+                .retrieveConfigurationByName(GlobalConfigurationConstants.FORCE_WITHDRAWAL_ON_SAVINGS_ACCOUNT);
+        globalConfigurationHelper.updateGlobalConfiguration(GlobalConfigurationConstants.FORCE_WITHDRAWAL_ON_SAVINGS_ACCOUNT,
+                new PutGlobalConfigurationsRequest().value(5000L).enabled(true));
+        try {
+            runAt("10 January 2026", () -> {
+                final Long savingsId = createOverdraftAccount(createOverdraftProduct(BigDecimal.ZERO));
+                deposit(savingsId, "1000", "01 January 2026");
+                // 1000 - 5000 = -4000 on 03 January, past the overdraft limit but within the force withdrawal limit
+                savingsTransactionHelper.forceWithdraw(savingsId, "5000", "03 January 2026");
+                deposit(savingsId, "5000", "05 January 2026");
+                final Long depositToUndo = deposit(savingsId, "200", "06 January 2026").getResourceId();
+
+                savingsTransactionHelper.undoTransaction(savingsId, depositToUndo);
+
+                assertBalance(savingsId, "1000");
+            });
+        } finally {
+            globalConfigurationHelper.updateGlobalConfiguration(GlobalConfigurationConstants.FORCE_WITHDRAWAL_ON_SAVINGS_ACCOUNT,
+                    new PutGlobalConfigurationsRequest().value(original.getValue()).enabled(original.getEnabled()));
+        }
     }
 
     private Long createOverdraftProduct(final BigDecimal overdraftInterestRate) {
