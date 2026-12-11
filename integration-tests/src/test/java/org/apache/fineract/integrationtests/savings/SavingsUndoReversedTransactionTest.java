@@ -32,12 +32,12 @@ import org.apache.fineract.integrationtests.client.feign.modules.SavingsTestVali
 import org.junit.jupiter.api.Test;
 
 /**
- * Undoing a savings transaction that is already reversed is refused instead of answering 200 and changing nothing
- * (FINERACT-3313).
+ * Undoing or reversing a savings transaction that is already reversed is refused with 403 instead of answering 200 and
+ * changing nothing, or 404 as if the transaction did not exist (FINERACT-3313).
  */
 class SavingsUndoReversedTransactionTest extends FeignSavingsTestBase {
 
-    private static final String TRANSACTION_NOT_FOUND = "error.msg.saving.account.trasaction.id.invalid";
+    private static final String ALREADY_REVERSED = "error.msg.savings.account.transaction.already.reversed";
 
     @Test
     void undoingAWithdrawalTwiceIsRefused() {
@@ -49,8 +49,24 @@ class SavingsUndoReversedTransactionTest extends FeignSavingsTestBase {
 
             final CallFailedRuntimeException error = undoExpectingError(savingsId, withdrawalId);
 
-            assertEquals(404, error.getStatus());
-            SavingsTestValidators.verifyFirstErrorCode(TRANSACTION_NOT_FOUND, error);
+            assertEquals(403, error.getStatus());
+            SavingsTestValidators.verifyFirstErrorCode(ALREADY_REVERSED, error);
+            assertBalance(savingsId, "1000");
+        });
+    }
+
+    @Test
+    void reversingAWithdrawalTwiceIsRefused() {
+        runAt("10 January 2026", () -> {
+            final Long savingsId = createAccount(SavingsRequestBuilders.defaultSavingsProduct().nominalAnnualInterestRate(0.0));
+            deposit(savingsId, "1000", "01 January 2026");
+            final Long withdrawalId = withdraw(savingsId, "100", "05 January 2026").getResourceId();
+            savingsTransactionHelper.reverseTransaction(savingsId, withdrawalId);
+
+            final CallFailedRuntimeException error = adjustExpectingError(savingsId, withdrawalId, "reverse");
+
+            assertEquals(403, error.getStatus());
+            SavingsTestValidators.verifyFirstErrorCode(ALREADY_REVERSED, error);
             assertBalance(savingsId, "1000");
         });
     }
@@ -78,8 +94,8 @@ class SavingsUndoReversedTransactionTest extends FeignSavingsTestBase {
 
             final CallFailedRuntimeException error = undoExpectingError(savingsId, withdrawalId);
 
-            assertEquals(404, error.getStatus());
-            SavingsTestValidators.verifyFirstErrorCode(TRANSACTION_NOT_FOUND, error);
+            assertEquals(403, error.getStatus());
+            SavingsTestValidators.verifyFirstErrorCode(ALREADY_REVERSED, error);
             assertEquals(0, balance.compareTo(savingsHelper.getSavingsSummary(savingsId).getAccountBalance()));
         });
     }
@@ -90,8 +106,12 @@ class SavingsUndoReversedTransactionTest extends FeignSavingsTestBase {
     }
 
     private CallFailedRuntimeException undoExpectingError(final Long savingsId, final Long transactionId) {
+        return adjustExpectingError(savingsId, transactionId, "undo");
+    }
+
+    private CallFailedRuntimeException adjustExpectingError(final Long savingsId, final Long transactionId, final String command) {
         return fail(() -> fineractClient().savingsAccountTransactions().adjustSavingsAccountTransaction(savingsId, transactionId,
-                new PostSavingsAccountBulkReversalTransactionsRequest(), "undo"));
+                new PostSavingsAccountBulkReversalTransactionsRequest(), command));
     }
 
     private void assertBalance(final Long savingsId, final String expected) {

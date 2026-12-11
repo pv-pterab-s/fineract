@@ -28,7 +28,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.fineract.portfolio.savings.SavingsAccountTransactionType;
-import org.apache.fineract.portfolio.savings.exception.SavingsAccountTransactionNotFoundException;
+import org.apache.fineract.portfolio.savings.exception.SavingsAccountTransactionAlreadyReversedException;
 import org.junit.jupiter.api.Test;
 
 class SavingsAccountUndoTransactionAccrualTest {
@@ -122,7 +122,7 @@ class SavingsAccountUndoTransactionAccrualTest {
         final SavingsAccountTransaction accrualAfter = transaction(2L, SavingsAccountTransactionType.ACCRUAL, DEPOSIT_DATE.plusDays(30));
         account.transactions = new ArrayList<>(List.of(withdrawal, accrualAfter));
 
-        assertThrows(SavingsAccountTransactionNotFoundException.class, () -> account.undoTransaction(1L));
+        assertThrows(SavingsAccountTransactionAlreadyReversedException.class, () -> account.undoTransaction(1L));
 
         verify(withdrawal, never()).reverse();
         verify(accrualAfter, never()).reverse();
@@ -136,7 +136,21 @@ class SavingsAccountUndoTransactionAccrualTest {
         final SavingsAccountTransaction accrualAfter = transaction(2L, SavingsAccountTransactionType.ACCRUAL, DEPOSIT_DATE.plusDays(30));
         account.savingsAccountTransactions = new ArrayList<>(List.of(withdrawal, accrualAfter));
 
-        assertThrows(SavingsAccountTransactionNotFoundException.class, () -> account.undoSavingsTransaction(1L));
+        assertThrows(SavingsAccountTransactionAlreadyReversedException.class, () -> account.undoSavingsTransaction(1L));
+
+        verify(withdrawal, never()).reverse();
+        verify(accrualAfter, never()).reverse();
+    }
+
+    @Test
+    void reversingAnAlreadyReversedTransactionIsRefused() {
+        final var account = new SavingsAccount() {};
+        final SavingsAccountTransaction withdrawal = transaction(1L, SavingsAccountTransactionType.WITHDRAWAL, DEPOSIT_DATE);
+        when(withdrawal.isReversed()).thenReturn(true);
+        final SavingsAccountTransaction accrualAfter = transaction(2L, SavingsAccountTransactionType.ACCRUAL, DEPOSIT_DATE.plusDays(30));
+        account.transactions = new ArrayList<>(List.of(withdrawal, accrualAfter));
+
+        assertThrows(SavingsAccountTransactionAlreadyReversedException.class, () -> account.undoTransaction(withdrawal, false));
 
         verify(withdrawal, never()).reverse();
         verify(accrualAfter, never()).reverse();
