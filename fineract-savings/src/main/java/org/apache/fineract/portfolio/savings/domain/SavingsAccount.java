@@ -110,6 +110,7 @@ import org.apache.fineract.portfolio.savings.exception.InsufficientAccountBalanc
 import org.apache.fineract.portfolio.savings.exception.SavingsAccountBlockedException;
 import org.apache.fineract.portfolio.savings.exception.SavingsAccountCreditsBlockedException;
 import org.apache.fineract.portfolio.savings.exception.SavingsAccountDebitsBlockedException;
+import org.apache.fineract.portfolio.savings.exception.SavingsAccountTransactionAlreadyReversedException;
 import org.apache.fineract.portfolio.savings.exception.SavingsAccountTransactionNotFoundException;
 import org.apache.fineract.portfolio.savings.exception.SavingsActivityPriorToClientTransferException;
 import org.apache.fineract.portfolio.savings.exception.SavingsOfficerAssignmentDateException;
@@ -2184,8 +2185,11 @@ public class SavingsAccount extends AbstractAuditableWithUTCDateTimeCustom<Long>
             }
         }
 
-        if (transactionToUndo == null || transactionToUndo.isReversed()) {
+        if (transactionToUndo == null) {
             throw new SavingsAccountTransactionNotFoundException(this.getId(), transactionId);
+        }
+        if (transactionToUndo.isReversed()) {
+            throw new SavingsAccountTransactionAlreadyReversedException(this.getId(), transactionId);
         }
 
         validateAttemptToUndoTransferRelatedTransactions(transactionToUndo);
@@ -2212,8 +2216,11 @@ public class SavingsAccount extends AbstractAuditableWithUTCDateTimeCustom<Long>
             }
         }
 
-        if (transactionToUndo == null || transactionToUndo.isReversed()) {
+        if (transactionToUndo == null) {
             throw new SavingsAccountTransactionNotFoundException(this.getId(), transactionId);
+        }
+        if (transactionToUndo.isReversed()) {
+            throw new SavingsAccountTransactionAlreadyReversedException(this.getId(), transactionId);
         }
 
         validateAttemptToUndoTransferRelatedTransactions(transactionToUndo);
@@ -2234,7 +2241,7 @@ public class SavingsAccount extends AbstractAuditableWithUTCDateTimeCustom<Long>
     public void undoTransaction(final SavingsAccountTransaction transactionToUndo, final boolean backdatedTxnsAllowedTill) {
 
         if (transactionToUndo.isReversed()) {
-            throw new SavingsAccountTransactionNotFoundException(this.getId(), transactionToUndo.getId());
+            throw new SavingsAccountTransactionAlreadyReversedException(this.getId(), transactionToUndo.getId());
         }
 
         validateAttemptToUndoTransferRelatedTransactions(transactionToUndo);
