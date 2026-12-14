@@ -416,15 +416,45 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
 
         final List<WorkingCapitalLoanDelinquencyRangeSchedule> periods = loanDelinquencyRangeScheduleRepository
                 .findByLoanIdOrderByPeriodNumberAsc(loan.getId());
-        if (action.getStartNewPeriod() != null && action.getStartNewPeriod()
-                && !periods.getLast().getFromDate().isEqual(action.getStartDate())) {
-            periods.getLast().setToDate(action.getStartDate().minusDays(1));
-            List<WorkingCapitalLoanDelinquencyRangeSchedule> newPeriods = generateNextPeriodIfNeeded(loan, action.getStartDate());
-            periods.addAll(newPeriods);
+        if (action.getStartNewPeriod() != null && action.getStartNewPeriod()) {
+            final WorkingCapitalLoanDelinquencyRangeSchedule cutPeriod = findPeriodToCut(periods, resetDate);
+            if (!cutPeriod.getFromDate().isEqual(resetDate)) {
+                discardPeriodsAfter(periods, cutPeriod);
+                cutPeriod.setToDate(resetDate.minusDays(1));
+                List<WorkingCapitalLoanDelinquencyRangeSchedule> newPeriods = generateNextPeriodIfNeeded(loan, resetDate);
+                periods.addAll(newPeriods);
+            }
         }
 
         periods.stream().filter(p -> !Objects.equals(p.getReset(), true) && p.getToDate().isBefore(action.getStartDate()))
                 .forEach(p1 -> resetPeriod(p1, resetDate));
+    }
+
+    /**
+     * The period the reset date falls in. It is usually the last one, but a pause recorded with a start date in an
+     * already generated period pushes the later periods past the business date, so the reset date can sit in an earlier
+     * period. Falls back to the last period when no period covers the reset date.
+     */
+    private WorkingCapitalLoanDelinquencyRangeSchedule findPeriodToCut(final List<WorkingCapitalLoanDelinquencyRangeSchedule> periods,
+            final LocalDate resetDate) {
+        return periods.stream().filter(p -> !p.getFromDate().isAfter(resetDate) && !p.getToDate().isBefore(resetDate)).findFirst()
+                .orElse(periods.getLast());
+    }
+
+    /**
+     * Drops the periods after the one the reset cuts, since the new period replaces them. They all start after the
+     * reset date, which is the business date, so none of them has been evaluated, tagged or allocated a repayment yet.
+     */
+    private void discardPeriodsAfter(final List<WorkingCapitalLoanDelinquencyRangeSchedule> periods,
+            final WorkingCapitalLoanDelinquencyRangeSchedule cutPeriod) {
+        final List<WorkingCapitalLoanDelinquencyRangeSchedule> laterPeriods = periods.stream()
+                .filter(p -> p.getPeriodNumber() > cutPeriod.getPeriodNumber()).toList();
+        if (laterPeriods.isEmpty()) {
+            return;
+        }
+        loanDelinquencyRangeScheduleRepository.deleteAll(laterPeriods);
+        loanDelinquencyRangeScheduleRepository.flush();
+        periods.removeAll(laterPeriods);
     }
 
     private void resetPeriod(WorkingCapitalLoanDelinquencyRangeSchedule period, LocalDate resetDate) {
@@ -455,8 +485,9 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
     /**
      * Takes the days a resume removed from a pause back out of the periods the pause had extended. The reset date is a
      * hard boundary here as well: a period the reset already cut keeps its end on the day before the reset, and the
-     * period the reset started keeps its start on the reset date, whether the pause began before it or not. The days
-     * removed are the same seen from the pause start or from the reset date, since a resume cannot predate the reset.
+     * period the reset started keeps its start on the reset date, whether the pause began before it or not. This still
+     * holds after the reset is undone, since the undo leaves the cut in place. The days removed are the same seen from
+     * the pause start or from the reset date, since a resume cannot predate the reset.
      */
     private void shrinkPeriodsForPause(final WorkingCapitalLoan loan, final LocalDate pauseStart, final LocalDate originalPauseEnd,
             final LocalDate newPauseEnd) {
@@ -465,8 +496,7 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
         if (daysToRemove <= 0) {
             return;
         }
-        final List<LocalDate> restartResetDates = WorkingCapitalLoanDelinquencyPauseUtils
-                .activeRestartResetDates(findAllActions(loan.getId()));
+        final List<LocalDate> restartResetDates = WorkingCapitalLoanDelinquencyPauseUtils.restartResetDates(findAllActions(loan.getId()));
         final List<WorkingCapitalLoanDelinquencyRangeSchedule> periods = loanDelinquencyRangeScheduleRepository
                 .findByLoanIdOrderByPeriodNumberAsc(loan.getId());
         for (final WorkingCapitalLoanDelinquencyRangeSchedule period : periods) {
