@@ -72,6 +72,7 @@ import org.junit.jupiter.api.Test;
 public class FeignWorkingCapitalLoanCobCatchUpAmortizationTest extends FeignIntegrationTest {
 
     private static final String DISCOUNT_FEE_AMORTIZATION_CODE = "loanTransactionType.discountFeeAmortization";
+    private static final String DISCOUNT_FEE_AMORTIZATION_ADJUSTMENT_CODE = "loanTransactionType.discountFeeAmortizationAdjustment";
 
     private static final BigDecimal PRINCIPAL = BigDecimal.valueOf(9000);
     private static final BigDecimal DISCOUNT = BigDecimal.valueOf(1000);
@@ -288,6 +289,290 @@ public class FeignWorkingCapitalLoanCobCatchUpAmortizationTest extends FeignInte
         });
     }
 
+    @Test
+    @DisplayName("undoing the overpaying repayment dates the closure on the settlement it falls back onto")
+    void undoOfOverpayingRepayment_datesClosureOnTheEarlierSettlementDay() {
+        businessDateHelper.runAt("2026-04-01", () -> {
+            final Long loanId = createDisbursedLoanWithDiscount("01 April 2026");
+
+            // 02 April: 9900 of the 10000 owed (9000 principal + 1000 discount), leaving 100.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-04-02");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(9900), "02 April 2026"));
+
+            // 05 April: the last 100. The loan settles exactly, on this day.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-04-05");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(100), "05 April 2026"));
+
+            // 08 April: 50 more on a loan that owes nothing, which tips it into overpayment.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-04-08");
+            final Long overpayingTransactionId = wcLoanHelper.makeRepayment(loanId,
+                    WorkingCapitalLoanRequestBuilders.repayment(REPAYMENT, "08 April 2026"));
+
+            final GetWorkingCapitalLoansLoanIdResponse overpaid = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.overpaid", overpaid.getStatus().getCode(), "the extra payment must overpay the loan");
+            assertEquals(LocalDate.of(2026, 4, 5), overpaid.getTimeline().getActualMaturityDate(),
+                    "an extra payment does not move the day the loan met its obligations");
+
+            // 12 April: the overpaying repayment is undone, which leaves the loan settled exactly again. The settlement
+            // it falls back onto happened on 05 April - the undo is not what closed it.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-04-12");
+            wcLoanHelper.undoTransaction(loanId, overpayingTransactionId);
+
+            final GetWorkingCapitalLoansLoanIdResponse loan = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.closed.obligations.met", loan.getStatus().getCode(),
+                    "undoing the excess must leave the loan settled exactly");
+            assertEquals(LocalDate.of(2026, 4, 5), loan.getTimeline().getClosedOnDate(),
+                    "timeline.closedOnDate must be the day the loan met its obligations (05 April), not the day the excess was "
+                            + "undone (12 April)");
+            assertEquals(LocalDate.of(2026, 4, 5), loan.getTimeline().getActualMaturityDate(),
+                    "timeline.actualMaturityDate must not drift away from timeline.closedOnDate");
+        });
+    }
+
+    @Test
+    @DisplayName("a backdated repayment that overpays dates the maturity on the payment that finished the settlement")
+    void backdatedOverpayingRepayment_datesMaturityOnTheSettlingPayment() {
+        businessDateHelper.runAt("2026-05-01", () -> {
+            final Long loanId = createDisbursedLoanWithDiscount("01 May 2026");
+
+            // 02 May: 50 against the 10000 owed (9000 principal + 1000 discount).
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-05-02");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(REPAYMENT, "02 May 2026"));
+
+            // 10 May: 9000 more, leaving 950 - the loan is still part-paid.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-05-10");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(9000), "10 May 2026"));
+
+            // 05 May, booked on 12 May: 1000, which overpays the loan by 50. Allocated in date order the running total
+            // reaches 10000 only at the 10 May payment, so that is the day the obligations were met - not 05 May, the
+            // backdated payment that triggered the transition.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-05-12");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(1000), "05 May 2026"));
+
+            final GetWorkingCapitalLoansLoanIdResponse loan = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.overpaid", loan.getStatus().getCode(), "the backdated repayment must overpay the loan");
+            assertNotNull(loan.getTimeline(), "the loan must carry a timeline");
+            assertEquals(LocalDate.of(2026, 5, 10), loan.getTimeline().getActualMaturityDate(),
+                    "timeline.actualMaturityDate must be the day the obligations were met (10 May), not the backdated repayment "
+                            + "that triggered the transition (05 May)");
+        });
+    }
+
+    @Test
+    @DisplayName("a backdated repayment that settles the loan earlier moves the maturity back")
+    void backdatedRepaymentSettlingEarlier_movesTheMaturityBack() {
+        businessDateHelper.runAt("2026-06-01", () -> {
+            final Long loanId = createDisbursedLoanWithDiscount("01 June 2026");
+
+            // 02 June: 9000 of the 10000 owed (9000 principal + 1000 discount), leaving 1000.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-06-02");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(9000), "02 June 2026"));
+
+            // 10 June: 1500 more, which settles the last 1000 and overpays by 500. As it stands this is the day the
+            // obligations were met.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-06-10");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(1500), "10 June 2026"));
+
+            final GetWorkingCapitalLoansLoanIdResponse overpaid = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.overpaid", overpaid.getStatus().getCode(), "the second repayment must overpay the loan");
+            assertEquals(LocalDate.of(2026, 6, 10), overpaid.getTimeline().getActualMaturityDate(),
+                    "the 10 June payment is what met the obligations, so far");
+
+            // 05 June, booked on 12 June: 1000. Allocated in date order the loan is now square at 05 June and the whole
+            // 10 June payment is surplus - a payment the loan never needed, which cannot be what settled it. The
+            // settlement day moves earlier, which is the direction a stored maturity is never able to follow on its
+            // own.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-06-12");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(1000), "05 June 2026"));
+
+            final GetWorkingCapitalLoansLoanIdResponse settledEarlier = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.overpaid", settledEarlier.getStatus().getCode(), "the backdated repayment leaves it overpaid");
+            assertEquals(LocalDate.of(2026, 6, 5), settledEarlier.getTimeline().getActualMaturityDate(),
+                    "timeline.actualMaturityDate must be the day the loan became square (05 June), not the payment it no longer "
+                            + "needed (10 June)");
+
+            // 15 June: the 1500 surplus is refunded, which closes the loan. A refund is a real money movement and the
+            // account was not closed until it happened, so it carries its own date - matching core, which stamps both
+            // dates from the refund on the same transition.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-06-15");
+            wcLoanHelper.creditBalanceRefund(loanId,
+                    WorkingCapitalLoanRequestBuilders.creditBalanceRefund(BigDecimal.valueOf(1500), "15 June 2026"));
+
+            final GetWorkingCapitalLoansLoanIdResponse closed = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.closed.obligations.met", closed.getStatus().getCode(),
+                    "refunding the whole surplus must close the loan");
+            assertEquals(LocalDate.of(2026, 6, 15), closed.getTimeline().getClosedOnDate(),
+                    "timeline.closedOnDate must be the day the refund closed the account (15 June)");
+            assertEquals(LocalDate.of(2026, 6, 15), closed.getTimeline().getActualMaturityDate(),
+                    "timeline.actualMaturityDate must not drift away from timeline.closedOnDate");
+        });
+    }
+
+    /**
+     * COB recognizes income against a payment that a later backdated repayment turns into surplus. The closing top-up
+     * is dated on the earlier settlement day, but it must still count the income COB already posted after that day -
+     * otherwise that income is recognized twice and the total exceeds the discount.
+     */
+    @Test
+    @DisplayName("a backdated settlement before already-amortized income recognizes the discount exactly once")
+    void backdatedSettlementBeforePostedIncome_recognizesTheDiscountExactlyOnce() {
+        businessDateHelper.runAt("2026-07-01", () -> {
+            final Long loanId = createDisbursedLoanWithDiscount("01 July 2026");
+
+            // 02 July: 9000 of the 10000 owed (9000 principal + 1000 discount), leaving 1000.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-07-02");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(9000), "02 July 2026"));
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-07-03");
+            wcLoanHelper.executeInlineWCCOB(loanId);
+
+            // 10 July: 500 more, leaving 500. COB recognizes this payment's share on 10 July.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-07-10");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(500), "10 July 2026"));
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-07-11");
+            wcLoanHelper.executeInlineWCCOB(loanId);
+
+            final List<GetWorkingCapitalLoanTransactionIdResponse> beforeSettlement = amortizations(loanId);
+            assertTrue(beforeSettlement.stream().anyMatch(txn -> LocalDate.of(2026, 7, 10).equals(txn.getTransactionDate())),
+                    () -> "COB must have recognized the 10 July payment's share on 10 July; all amortizations: "
+                            + describe(beforeSettlement));
+
+            // 05 July, booked on 12 July: 1000. Allocated in date order the loan is square on 05 July and the whole
+            // 10 July payment becomes surplus, so the loan is overpaid and settled on 05 July.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-07-12");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(1000), "05 July 2026"));
+
+            final GetWorkingCapitalLoansLoanIdResponse loan = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.overpaid", loan.getStatus().getCode(), "the backdated repayment must overpay the loan");
+            assertEquals(LocalDate.of(2026, 7, 5), loan.getTimeline().getActualMaturityDate(),
+                    "the loan settled on 05 July, the 10 July payment is surplus");
+            assertAmount(DISCOUNT, loan.getBalance().getRealizedIncomeFromDiscountFee(),
+                    "the realized income must be the whole discount, not the discount plus the income COB posted on 10 July");
+
+            final List<GetWorkingCapitalLoanTransactionIdResponse> amortizations = amortizations(loanId);
+            assertAmount(DISCOUNT, sum(amortizations),
+                    "the live amortizations must add up to the discount exactly; all amortizations: " + describe(amortizations));
+        });
+    }
+
+    /**
+     * A part-paid loan with income already recognized against its payments is overpaid by a backdated repayment that
+     * carries the excess itself. The discount is recognized in full once, and nothing that follows - a further surplus
+     * payment, the refund that closes the loan - recognizes any more of it.
+     */
+    @Test
+    @DisplayName("a backdated overpaying repayment on a part-paid loan never recognizes more than the discount")
+    void backdatedOverpayingRepaymentOnPartPaidLoan_neverRecognizesMoreThanTheDiscount() {
+        businessDateHelper.runAt("2026-08-01", () -> {
+            final Long loanId = createDisbursedLoanWithDiscount("01 August 2026");
+
+            // 02 August: 9000 of the 10000 owed (9000 principal + 1000 discount), leaving 1000.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-08-02");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(9000), "02 August 2026"));
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-08-03");
+            wcLoanHelper.executeInlineWCCOB(loanId);
+
+            // 10 August: 500 more, leaving 500. COB recognizes this payment's share on 10 August.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-08-10");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(500), "10 August 2026"));
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-08-11");
+            wcLoanHelper.executeInlineWCCOB(loanId);
+
+            final GetWorkingCapitalLoansLoanIdResponse partPaid = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.active", partPaid.getStatus().getCode(), "the loan must still be part-paid");
+            assertTrue(DISCOUNT.compareTo(netAmortized(loanId)) > 0, "a part-paid loan must not have recognized the whole discount yet");
+
+            // 05 August, booked on 12 August: 1500. Allocated in date order it pays the last 1000 on 05 August and
+            // carries 500 of excess itself, and the 10 August payment becomes surplus too: overpaid by 1000.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-08-12");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(1500), "05 August 2026"));
+
+            final GetWorkingCapitalLoansLoanIdResponse overpaid = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.overpaid", overpaid.getStatus().getCode(), "the backdated repayment must overpay the loan");
+            assertAmount(BigDecimal.valueOf(1000), overpaid.getBalance().getOverpaymentAmount(), "the loan must be overpaid by 1000");
+            assertEquals(LocalDate.of(2026, 8, 5), overpaid.getTimeline().getActualMaturityDate(),
+                    "the backdated repayment is what met the obligations");
+            assertDiscountRecognizedExactlyOnce(loanId, overpaid, "after the backdated overpaying repayment");
+
+            // 13 August: a further surplus payment. The loan is already fully paid, so it earns nothing.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-08-13");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(200), "13 August 2026"));
+            assertDiscountRecognizedExactlyOnce(loanId, wcLoanHelper.getLoanDetails(loanId), "after a further surplus payment");
+
+            // 14 August: the whole 1200 surplus is refunded, which closes the loan.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-08-14");
+            wcLoanHelper.creditBalanceRefund(loanId,
+                    WorkingCapitalLoanRequestBuilders.creditBalanceRefund(BigDecimal.valueOf(1200), "14 August 2026"));
+            final GetWorkingCapitalLoansLoanIdResponse closed = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.closed.obligations.met", closed.getStatus().getCode(),
+                    "refunding the whole surplus must close the loan");
+            assertDiscountRecognizedExactlyOnce(loanId, closed, "after the refund closed the loan");
+        });
+    }
+
+    /**
+     * Undoing the settling repayment reopens the loan but leaves the closing top-up in place, so the discount is fully
+     * recognized on a loan that is no longer paid. Repaying it in full again must top up only what is missing, whether
+     * the loan is re-settled straight away on a day before the original settlement, or COB has first corrected the
+     * income back down to the schedule.
+     */
+    @Test
+    @DisplayName("reopening a settled loan by undo and repaying it again recognizes the discount exactly once")
+    void undoReopenAndRepayAgain_recognizesTheDiscountExactlyOnce() {
+        businessDateHelper.runAt("2026-09-01", () -> {
+            final Long loanId = createDisbursedLoanWithDiscount("01 September 2026");
+
+            // 02 September: 9900 of the 10000 owed (9000 principal + 1000 discount), leaving 100.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-09-02");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(9900), "02 September 2026"));
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-09-03");
+            wcLoanHelper.executeInlineWCCOB(loanId);
+
+            // 05 September: the last 100 closes the loan.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-09-05");
+            final Long firstSettlingRepaymentId = wcLoanHelper.makeRepayment(loanId,
+                    WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(100), "05 September 2026"));
+            final GetWorkingCapitalLoansLoanIdResponse firstClosure = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.closed.obligations.met", firstClosure.getStatus().getCode(), "the last 100 must close the loan");
+            assertDiscountRecognizedExactlyOnce(loanId, firstClosure, "after the first closure");
+
+            // 07 September: the settling repayment is undone, which reopens the loan.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-09-07");
+            wcLoanHelper.undoTransaction(loanId, firstSettlingRepaymentId);
+            assertEquals("loanStatusType.active", wcLoanHelper.getLoanDetails(loanId).getStatus().getCode(),
+                    "undoing the settling repayment must reopen the loan");
+
+            // Same day, no COB in between: the missing 100 is booked for 04 September, before the original settlement
+            // and so before the closing top-up it left behind. That top-up must still count against the new closure.
+            final Long secondSettlingRepaymentId = wcLoanHelper.makeRepayment(loanId,
+                    WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(100), "04 September 2026"));
+            final GetWorkingCapitalLoansLoanIdResponse secondClosure = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.closed.obligations.met", secondClosure.getStatus().getCode(),
+                    "repaying the missing 100 must close the loan again");
+            assertEquals(LocalDate.of(2026, 9, 4), secondClosure.getTimeline().getClosedOnDate(), "the loan now settled on 04 September");
+            assertDiscountRecognizedExactlyOnce(loanId, secondClosure, "after re-settling without a COB in between");
+
+            // 08 September: undone again. This time COB runs while the loan is open and corrects the income down to
+            // what the schedule has earned.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-09-08");
+            wcLoanHelper.undoTransaction(loanId, secondSettlingRepaymentId);
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-09-09");
+            wcLoanHelper.executeInlineWCCOB(loanId);
+            final GetWorkingCapitalLoansLoanIdResponse reopened = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.active", reopened.getStatus().getCode(), "the second undo must reopen the loan");
+            assertTrue(DISCOUNT.compareTo(netAmortized(loanId)) > 0,
+                    "COB on the reopened loan must bring the recognized income back below the discount");
+
+            // 10 September: repaid in full once more.
+            businessDateHelper.updateBusinessDate("BUSINESS_DATE", "2026-09-10");
+            wcLoanHelper.makeRepayment(loanId, WorkingCapitalLoanRequestBuilders.repayment(BigDecimal.valueOf(100), "10 September 2026"));
+            final GetWorkingCapitalLoansLoanIdResponse thirdClosure = wcLoanHelper.getLoanDetails(loanId);
+            assertEquals("loanStatusType.closed.obligations.met", thirdClosure.getStatus().getCode(),
+                    "repaying the missing 100 must close the loan a third time");
+            assertEquals(LocalDate.of(2026, 9, 10), thirdClosure.getTimeline().getClosedOnDate(), "the loan now settled on 10 September");
+            assertDiscountRecognizedExactlyOnce(loanId, thirdClosure, "after re-settling with a COB in between");
+        });
+    }
+
     // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------
@@ -336,6 +621,24 @@ public class FeignWorkingCapitalLoanCobCatchUpAmortizationTest extends FeignInte
                 .getTransactions(loanId).stream().filter(txn -> txn.getType() != null
                         && DISCOUNT_FEE_AMORTIZATION_CODE.equals(txn.getType().getCode()) && !Boolean.TRUE.equals(txn.getReversed()))
                 .toList();
+    }
+
+    /** Live discount fee amortizations net of the live amortization adjustments. */
+    private BigDecimal netAmortized(final Long loanId) {
+        return wcLoanHelper.getTransactions(loanId).stream()
+                .filter(txn -> txn.getType() != null && !Boolean.TRUE.equals(txn.getReversed()) && txn.getTransactionAmount() != null)
+                .map(txn -> switch (txn.getType().getCode()) {
+                    case DISCOUNT_FEE_AMORTIZATION_CODE -> txn.getTransactionAmount();
+                    case DISCOUNT_FEE_AMORTIZATION_ADJUSTMENT_CODE -> txn.getTransactionAmount().negate();
+                    default -> BigDecimal.ZERO;
+                }).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private void assertDiscountRecognizedExactlyOnce(final Long loanId, final GetWorkingCapitalLoansLoanIdResponse loan,
+            final String when) {
+        assertAmount(DISCOUNT, loan.getBalance().getRealizedIncomeFromDiscountFee(),
+                "the realized income must be exactly the discount " + when);
+        assertAmount(DISCOUNT, netAmortized(loanId), "the net live amortization must be exactly the discount " + when);
     }
 
     private List<JournalEntryTransactionItem> journalEntriesFor(final Long wcTransactionId) {
