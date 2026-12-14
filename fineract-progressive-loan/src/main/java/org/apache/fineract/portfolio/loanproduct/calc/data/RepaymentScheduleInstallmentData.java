@@ -34,10 +34,6 @@ public final class RepaymentScheduleInstallmentData {
     private final BigDecimal paidPrincipal;
     private final BigDecimal paidInterest;
 
-    public static RepaymentScheduleInstallmentData of(LocalDate fromDate, LocalDate dueDate, boolean downPayment, boolean additional) {
-        return of(fromDate, dueDate, downPayment, additional, null, null);
-    }
-
     public static RepaymentScheduleInstallmentData of(LocalDate fromDate, LocalDate dueDate, boolean downPayment, boolean additional,
             BigDecimal paidPrincipal, BigDecimal paidInterest) {
         return RepaymentScheduleInstallmentData.builder().fromDate(fromDate).dueDate(dueDate).downPayment(downPayment)
