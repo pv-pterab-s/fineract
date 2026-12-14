@@ -108,9 +108,9 @@ public class WorkingCapitalLoanDelinquencyClassificationServiceImpl implements W
                     range.setDelinquentDays(rangeDelinquentDays);
                     Optional<DelinquencyRange> delinquencyRangeByDays = findDelinquencyRangeByDays(
                             loan.getLoanProductRelatedDetails().getDelinquencyBucket(), (int) rangeDelinquentDays);
-                    delinquencyRangeChanged |= delinquencyRangeByDays
-                            .map(currentRange -> applyReachedDelinquencyTags(loan, range, currentRange, businessDate))
-                            .orElseGet(() -> applyDelinquencyTagForRange(loan, range, null, businessDate));
+                    // No matching range (gap day, or past a bounded last range): still replay ranges already left so
+                    // tag history matches daily COB; the lift lands on each range's exit, not on businessDate.
+                    delinquencyRangeChanged |= applyReachedDelinquencyTags(loan, range, delinquencyRangeByDays.orElse(null), businessDate);
                 } else {
                     range.setDelinquentAmount(BigDecimal.ZERO);
                     range.setDelinquentDays(0L);
@@ -176,35 +176,96 @@ public class WorkingCapitalLoanDelinquencyClassificationServiceImpl implements W
      * long after disbursement, or an instant classification after days without COB - therefore leaves the same tag
      * history a daily COB would have. Days already known are never re-dated: see
      * {@link #resolveClassificationKnownUntil}.
+     * <p>
+     * Ranges may have gaps ({@code max + 1 < next.min}): daily COB lifts the tag on {@code toDate + maximumAgeDays + 1}
+     * and leaves the gap days untagged. The replay does the same, so the tag chain breaks across the gap and
+     * {@code delinquentDate} starts at the current range's entry - not at the earlier range. The same replay runs when
+     * {@code currentRange} is null (evaluation day in a gap, or past a bounded last range): every range already entered
+     * is written and lifted on its exit, so history still matches daily COB even though nothing is active on that day.
      */
     private boolean applyReachedDelinquencyTags(final WorkingCapitalLoan loan, final WorkingCapitalLoanDelinquencyRangeSchedule range,
             final DelinquencyRange currentRange, final LocalDate businessDate) {
         final LocalDate knownUntil = resolveClassificationKnownUntil(loan, range, businessDate);
-        final List<DelinquencyRange> reachedRanges = loan.getLoanProductRelatedDetails().getDelinquencyBucket().getRanges().stream()
-                .filter(dr -> dr.getMinimumAgeDays() <= currentRange.getMinimumAgeDays())
+        final List<DelinquencyRange> bucketRanges = loan.getLoanProductRelatedDetails().getDelinquencyBucket().getRanges().stream()
                 .sorted(Comparator.comparing(DelinquencyRange::getMinimumAgeDays)).toList();
+        final List<DelinquencyRange> reachedRanges = currentRange != null
+                ? bucketRanges.stream().filter(dr -> dr.getMinimumAgeDays() <= currentRange.getMinimumAgeDays()).toList()
+                : bucketRanges.stream().filter(dr -> !rangeEntryDate(range, dr).isAfter(businessDate)).toList();
+        if (reachedRanges.isEmpty()) {
+            return applyDelinquencyTagForRange(loan, range, null, businessDate);
+        }
 
         boolean tagHistoryChanged = false;
         for (int i = 0; i < reachedRanges.size(); i++) {
-            final boolean isCurrentRange = i == reachedRanges.size() - 1;
-            if (isCurrentRange || rangeEntryDate(range, reachedRanges.get(i + 1)).isAfter(knownUntil)) {
-                final LocalDate entryDate = rangeEntryDate(range, reachedRanges.get(i));
-                final LocalDate tagDate = entryDate.isAfter(knownUntil) ? entryDate : knownUntil;
-                tagHistoryChanged |= applyDelinquencyTagForRange(loan, range, reachedRanges.get(i), tagDate);
+            final DelinquencyRange delinquencyRange = reachedRanges.get(i);
+            final boolean isCurrentRange = currentRange != null && i == reachedRanges.size() - 1;
+            final LocalDate entryDate = rangeEntryDate(range, delinquencyRange);
+            final LocalDate lastDayInRange = rangeLastDayInRange(range, delinquencyRange);
+            final LocalDate exitDate = lastDayInRange == null ? null : lastDayInRange.plusDays(1);
+            final boolean shouldLiftOnExit = exitDate != null && !isCurrentRange
+                    && (i + 1 >= reachedRanges.size() || !exitDate.equals(rangeEntryDate(range, reachedRanges.get(i + 1))));
+
+            final LocalDate tagDate = laterDate(entryDate, knownUntil);
+            // Already left by knownUntil: do not re-tag it. If its own tag is still active and a gap follows it, lift
+            // that tag on the exit, as daily COB did. Only this range's tag: a later range's tag may already be active.
+            if (!isCurrentRange && exitDate != null && !tagDate.isBefore(exitDate)) {
+                if (shouldLiftOnExit) {
+                    tagHistoryChanged |= liftActiveTagOfRange(range, delinquencyRange, exitDate);
+                }
+                continue;
+            }
+            tagHistoryChanged |= applyDelinquencyTagForRange(loan, range, delinquencyRange, tagDate);
+
+            // Left this range (gap before next, or past a bounded last with no current match): lift on exit, as daily
+            // COB.
+            if (shouldLiftOnExit) {
+                tagHistoryChanged |= liftActiveTagOfRange(range, delinquencyRange, exitDate);
             }
         }
+        if (currentRange == null) {
+            // No range holds the period on businessDate, so nothing stays active (e.g. a tag of a range since removed
+            // from the bucket), as with daily COB.
+            tagHistoryChanged |= applyDelinquencyTagForRange(loan, range, null, businessDate);
+        }
         return tagHistoryChanged;
+    }
+
+    /**
+     * Lifts the period's active tag of the given range, leaving active tags of other ranges in place.
+     *
+     * @return true if a tag was lifted
+     */
+    private boolean liftActiveTagOfRange(final WorkingCapitalLoanDelinquencyRangeSchedule range, final DelinquencyRange delinquencyRange,
+            final LocalDate liftedOnDate) {
+        final List<WorkingCapitalLoanDelinquencyRangeScheduleTagHistory> activeTagsOfRange = delinquencyRangeScheduleTagHistoryRepository
+                .findByRangeScheduleAndLiftedOnDateOrderByAddedOnDateAsc(range, null).stream()
+                .filter(tag -> Objects.equals(tag.getDelinquencyRange().getId(), delinquencyRange.getId())).toList();
+        if (activeTagsOfRange.isEmpty()) {
+            return false;
+        }
+        activeTagsOfRange.forEach(tag -> tag.setLiftedOnDate(liftedOnDate));
+        delinquencyRangeScheduleTagHistoryRepository.saveAll(activeTagsOfRange);
+        return true;
     }
 
     /**
      * The last day the period's classification is already known: its last tag change, or the day the last COB
      * classified the loan as of ({@code lastClosedBusinessDate + 1}), whichever is later. No range can be entered
      * before {@code toDate + 1}, so the period end serves as the floor.
+     * <p>
+     * When the previous classification already covered {@code businessDate - 1}, nothing before {@code businessDate} is
+     * left to replay, so the result is {@code businessDate} and the tag-history query is skipped. This is the daily COB
+     * path: the step for COB date X classifies as of X + 1 while {@code lastClosedBusinessDate} is still X - 1 (it is
+     * set after the business steps), so {@code lastClosedBusinessDate + 1} is {@code businessDate - 1}. It also covers
+     * an instant classification after that COB, where {@code lastClosedBusinessDate + 1} is {@code businessDate}.
      */
     private LocalDate resolveClassificationKnownUntil(final WorkingCapitalLoan loan, final WorkingCapitalLoanDelinquencyRangeSchedule range,
             final LocalDate businessDate) {
         final LocalDate lastClassifiedByCob = loan.getLastClosedBusinessDate() == null ? null
                 : loan.getLastClosedBusinessDate().plusDays(1);
+        if (lastClassifiedByCob != null && !lastClassifiedByCob.isBefore(businessDate.minusDays(1))) {
+            return businessDate;
+        }
         final LocalDate knownUntil = Stream
                 .of(range.getToDate(), delinquencyRangeScheduleTagHistoryRepository.findLatestTagChangeDate(range), lastClassifiedByCob)
                 .filter(Objects::nonNull).max(Comparator.naturalOrder()).orElseThrow();
@@ -214,6 +275,19 @@ public class WorkingCapitalLoanDelinquencyClassificationServiceImpl implements W
     private static LocalDate rangeEntryDate(final WorkingCapitalLoanDelinquencyRangeSchedule range,
             final DelinquencyRange delinquencyRange) {
         return range.getToDate().plusDays(delinquencyRange.getMinimumAgeDays());
+    }
+
+    /**
+     * Last calendar day the period still belongs to the range ({@code toDate + maximumAgeDays}), or {@code null} when
+     * the range is open-ended.
+     */
+    private static LocalDate rangeLastDayInRange(final WorkingCapitalLoanDelinquencyRangeSchedule range,
+            final DelinquencyRange delinquencyRange) {
+        return delinquencyRange.getMaximumAgeDays() == null ? null : range.getToDate().plusDays(delinquencyRange.getMaximumAgeDays());
+    }
+
+    private static LocalDate laterDate(final LocalDate first, final LocalDate second) {
+        return first.isAfter(second) ? first : second;
     }
 
     /**
