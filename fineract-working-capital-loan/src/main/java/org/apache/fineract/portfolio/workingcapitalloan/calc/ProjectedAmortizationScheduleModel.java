@@ -419,9 +419,11 @@ public final class ProjectedAmortizationScheduleModel {
                 }
             }
         }
+        // Added straight to the list, the way regenerate does: these dates were already resolved to their allocation
+        // day when they were first applied, and applyPayment would rebuild the whole schedule once per payment.
         for (final ActualPayment payment : actualPayments) {
             if (!payment.date().isAfter(reachedDate)) {
-                asOfModel.applyPayment(payment.date(), payment.amount().getAmount());
+                asOfModel.actualPayments.add(payment);
             }
         }
         asOfModel.updateCalculatedTillDate(reachedDate);
