@@ -163,6 +163,35 @@ class WorkingCapitalLoanDelinquencyResetInsidePauseTest {
     }
 
     @Test
+    void resetPeriods_insideAPauseBackdatedIntoAnEarlierPeriod_cutsThePeriodHoldingTheResetDate() {
+        // pause 05-14 Jan recorded after period 2 (07-12) was generated: period 1 was extended from 01-06 to 01-16 and
+        // period 2 pushed to 17-22 Jan, so the reset date falls in period 1, not in the last period
+        final WorkingCapitalLoanDelinquencyRangeSchedule period1 = period(1, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 16));
+        final WorkingCapitalLoanDelinquencyRangeSchedule period2 = period(2, LocalDate.of(2026, 1, 17), LocalDate.of(2026, 1, 22));
+        final WorkingCapitalLoanDelinquencyAction reset = reset(RESET_DATE);
+        when(rangeScheduleRepository.findByLoanIdOrderByPeriodNumberAsc(LOAN_ID)).thenReturn(new ArrayList<>(List.of(period1, period2)));
+        when(rangeScheduleRepository.findTopByLoanIdOrderByPeriodNumberDesc(LOAN_ID)).thenReturn(Optional.of(period1));
+        when(actionRepository.findByWorkingCapitalLoanIdOrderById(LOAN_ID))
+                .thenReturn(List.of(pause(LocalDate.of(2026, 1, 5), LocalDate.of(2026, 1, 14)), reset));
+
+        rangeScheduleService.resetPeriods(loan, reset);
+
+        // period 1 is the one cut, and period 2 (not started yet) is replaced by the restarted period
+        assertThat(period1.getToDate()).isEqualTo(RESET_DATE.minusDays(1));
+        assertThat(period1.getReset()).isTrue();
+        verify(rangeScheduleRepository).deleteAll(List.of(period2));
+        final ArgumentCaptor<WorkingCapitalLoanDelinquencyRangeSchedule> saved = ArgumentCaptor
+                .forClass(WorkingCapitalLoanDelinquencyRangeSchedule.class);
+        verify(rangeScheduleRepository).saveAndFlush(saved.capture());
+        final WorkingCapitalLoanDelinquencyRangeSchedule restarted = saved.getValue();
+        assertThat(restarted.getPeriodNumber()).isEqualTo(2);
+        // starts on the reset date, 6 days extended by the pause days 12, 13 and 14 Jan only
+        assertThat(restarted.getFromDate()).isEqualTo(RESET_DATE);
+        assertThat(restarted.getToDate()).isEqualTo(LocalDate.of(2026, 1, 20));
+        assertThat(restarted.getReset()).isFalse();
+    }
+
+    @Test
     void resumeActivePause_afterResetInsideThePause_leavesTheCutPeriodAloneAndKeepsTheRestartedStart() {
         // pause 11-15 Jan, reset 12 Jan: period 2 was cut to 07-11 and period 3 restarted on 12 Jan with 4 pause days
         final WorkingCapitalLoanDelinquencyRangeSchedule period1 = period(1, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 6));
@@ -182,6 +211,33 @@ class WorkingCapitalLoanDelinquencyResetInsidePauseTest {
         // the resume drops the pause days 14 and 15 Jan: only the restarted period shortens, from its end
         assertThat(period1.getFromDate()).isEqualTo(LocalDate.of(2026, 1, 1));
         assertThat(period1.getToDate()).isEqualTo(LocalDate.of(2026, 1, 6));
+        assertThat(period2.getFromDate()).isEqualTo(LocalDate.of(2026, 1, 7));
+        assertThat(period2.getToDate()).isEqualTo(RESET_DATE.minusDays(1));
+        assertThat(period3.getFromDate()).isEqualTo(RESET_DATE);
+        assertThat(period3.getToDate()).isEqualTo(LocalDate.of(2026, 1, 19));
+    }
+
+    @Test
+    void resumeActivePause_afterTheResetInsideThePauseWasUndone_keepsTheRestartedStart() {
+        // pause 11-15 Jan, reset 12 Jan undone on 13 Jan: the undo cleared the flags and the reprocess evaluated period
+        // 2, but the cut stays, so period 3 still begins on the reset date
+        final WorkingCapitalLoanDelinquencyRangeSchedule period2 = period(2, LocalDate.of(2026, 1, 7), LocalDate.of(2026, 1, 11));
+        period2.setMinPaymentCriteriaMet(false);
+        final WorkingCapitalLoanDelinquencyRangeSchedule period3 = period(3, RESET_DATE, LocalDate.of(2026, 1, 21));
+        final WorkingCapitalLoanDelinquencyAction pause = pause(LocalDate.of(2026, 1, 11), LocalDate.of(2026, 1, 15));
+        final WorkingCapitalLoanDelinquencyAction undoneReset = reset(RESET_DATE);
+        undoneReset.setEndDate(LocalDate.of(2026, 1, 13));
+        final WorkingCapitalLoanDelinquencyAction undo = new WorkingCapitalLoanDelinquencyAction();
+        undo.setAction(DelinquencyAction.UNDO_RESET);
+        undo.setStartDate(LocalDate.of(2026, 1, 13));
+        final WorkingCapitalLoanDelinquencyAction resume = new WorkingCapitalLoanDelinquencyAction();
+        resume.setAction(DelinquencyAction.RESUME);
+        resume.setStartDate(LocalDate.of(2026, 1, 13));
+        when(rangeScheduleRepository.findByLoanIdOrderByPeriodNumberAsc(LOAN_ID)).thenReturn(List.of(period2, period3));
+        when(actionRepository.findByWorkingCapitalLoanIdOrderById(LOAN_ID)).thenReturn(List.of(pause, undoneReset, undo, resume));
+
+        rangeScheduleService.resumeActivePause(loan, pause, resume);
+
         assertThat(period2.getFromDate()).isEqualTo(LocalDate.of(2026, 1, 7));
         assertThat(period2.getToDate()).isEqualTo(RESET_DATE.minusDays(1));
         assertThat(period3.getFromDate()).isEqualTo(RESET_DATE);

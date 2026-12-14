@@ -58,15 +58,18 @@ public final class WorkingCapitalLoanDelinquencyPauseUtils {
     }
 
     /**
-     * Start dates of the active resets that started a new period. A reset that only flags the periods before it leaves
-     * the geometry untouched and is therefore not a cut.
+     * Start dates of the resets that started a new period, undone or not. A reset that only flags the periods before it
+     * leaves the geometry untouched and is therefore not a cut.
+     *
+     * Unlike breach, an undo does not merge the cut period back: it only clears the reset flags, so the period the
+     * reset started still begins on the reset date and the boundary has to keep holding after the undo.
      */
-    public static List<LocalDate> activeRestartResetDates(final List<WorkingCapitalLoanDelinquencyAction> actions) {
+    public static List<LocalDate> restartResetDates(final List<WorkingCapitalLoanDelinquencyAction> actions) {
         if (actions == null) {
             return List.of();
         }
         return actions.stream().filter(Objects::nonNull) //
-                .filter(action -> DelinquencyAction.RESET.equals(action.getAction()) && action.getEndDate() == null) //
+                .filter(action -> DelinquencyAction.RESET.equals(action.getAction())) //
                 .filter(action -> Boolean.TRUE.equals(action.getStartNewPeriod())) //
                 .map(WorkingCapitalLoanDelinquencyAction::getStartDate) //
                 .filter(Objects::nonNull) //
@@ -74,14 +77,13 @@ public final class WorkingCapitalLoanDelinquencyPauseUtils {
     }
 
     /**
-     * The bounds of a period after the recorded pauses, holding its start in place when an active reset began it. See
+     * The bounds of a period after the recorded pauses, holding its start in place when a reset began it. See
      * {@link WorkingCapitalLoanPausePeriodUtils#applyPauses(LocalDate, LocalDate, List, List)} for the rule, shared
      * with the breach schedule.
      */
     public static WorkingCapitalLoanPeriodBounds applyRecordedPauses(final LocalDate fromDate, final LocalDate baseToDate,
             final List<WorkingCapitalLoanDelinquencyAction> actions) {
-        return WorkingCapitalLoanPausePeriodUtils.applyPauses(fromDate, baseToDate, toEffectivePauses(actions),
-                activeRestartResetDates(actions));
+        return WorkingCapitalLoanPausePeriodUtils.applyPauses(fromDate, baseToDate, toEffectivePauses(actions), restartResetDates(actions));
     }
 
     /**

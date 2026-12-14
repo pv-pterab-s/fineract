@@ -67,7 +67,7 @@ When a PAUSE action is recorded, all open and future schedule periods are extend
 
 === The Reset Date Is a Hard Boundary for Pauses
 
-A reset with `startNewPeriod = true` can be recorded while a pause is active. The period it starts begins on the reset date even though that date is inside the pause: only the pause days from the reset date on extend it, while the earlier pause days stay with the period the reset cut. Without this rule the restarted period would be moved past the whole pause and the days in between would belong to no period, so a repayment dated there could not be allocated anywhere. The same rule holds when that pause is later resumed and when the restarted period is rescheduled. It is the rule the breach schedule applies, implemented once in `WorkingCapitalLoanPausePeriodUtils` so the two schedules cannot drift.
+A reset with `startNewPeriod = true` can be recorded while a pause is active. The period it starts begins on the reset date even though that date is inside the pause: only the pause days from the reset date on extend it, while the earlier pause days stay with the period the reset cut. Without this rule the restarted period would be moved past the whole pause and the days in between would belong to no period, so a repayment dated there could not be allocated anywhere. The same rule holds when that pause is later resumed and when the restarted period is rescheduled. It keeps holding after the reset is undone: unlike breach, a delinquency undo does not merge the cut period back, so the boundary stays in the schedule and stays protected. It is the rule the breach schedule applies, implemented once in `WorkingCapitalLoanPausePeriodUtils` so the two schedules cannot drift.
 
 === RESCHEDULE Applies Forward-Only
 
@@ -444,7 +444,7 @@ This endpoint is currently available by loan ID.
 * `startDate` must be on or after the first actual disbursement date of the loan.
 * `startDate` must not fall within or before a period that has already been evaluated (`minPaymentCriteriaMet != null`).
 * The pause period must not overlap with any existing PAUSE action for the same loan.
-* `startDate` must not be before the start date of the latest active RESET: a pause cannot re-date periods a reset already settled. A pause starting on the reset date itself is accepted.
+* `startDate` must not be before the start date of the latest active RESET, nor before the start date of a RESET with `startNewPeriod = true` that was undone: a pause cannot re-date periods a reset already settled, and an undo leaves the cut of a new-period reset in place. A pause starting on the reset date itself is accepted.
 
 === Validation Rules for RESUME
 
@@ -507,7 +507,7 @@ This endpoint is currently available by loan ID.
 === Effect of RESET on Schedule
 
 * Every period that is not yet flagged and whose `toDate` is before the reset date gets `reset = true`: its amounts are cleared, its delinquency tags are lifted as of the reset date, and it is skipped by evaluation and by repayment allocation from then on.
-* With `startNewPeriod = true` the current period is cut so that it ends on the day before the reset date (and is flagged like the others), and the next period is generated starting on the reset date. A reset dated on the first day of the current period cuts nothing.
+* With `startNewPeriod = true` the period containing the reset date is cut so that it ends on the day before the reset date (and is flagged like the others), and the next period is generated starting on the reset date. A reset dated on the first day of that period cuts nothing. The period containing the reset date is usually the last one, but a pause recorded with a start date in an earlier, already generated period pushes the later periods past the business date; those periods have not started yet, so they are discarded and replaced by the period the reset starts.
 * *Reset inside an active pause:* the restarted period keeps its start on the reset date. Only the pause days from the reset date on extend its `toDate`; the pause days before the reset stay with the cut period. A later RESUME of that pause shortens the restarted period from its end only, and a later RESCHEDULE of the restarted period counts the pause from the reset date in the same way. A pause recorded after the reset cannot start before it, so it never reaches the cut period.
 
 === Effect of UNDO_RESET on Schedule
@@ -515,6 +515,7 @@ This endpoint is currently available by loan ID.
 * The latest active RESET gets its `end_date` set to the undo date.
 * The `reset` flag is cleared on the periods ending before the undo date that the undone reset had flagged, bounded below by the start date of the previous still-active reset, if any.
 * Period dates are not changed: a period the reset cut stays cut, and the period the reset started stays in place. The schedule is then reprocessed, replaying the repayments and re-evaluating the expired periods.
+* Because the cut stays, the reset date remains a boundary for pauses after the undo: a later RESUME or RESCHEDULE still keeps the restarted period starting on the reset date, and a new PAUSE cannot start before it.
 
 === Effect of RESCHEDULE on Schedule
 
@@ -579,7 +580,9 @@ A repayment of 200 dated `2026-01-10` is allocated to period 4, which meets its 
 
 **RESUME variant:** with a pause of `2026-01-08 .. 2026-01-12` instead, period 4 is `[2026-01-09 .. 2026-01-15]`. A RESUME on `2026-01-10` removes the two pause days `2026-01-11` and `2026-01-12`: period 3 keeps its end on `2026-01-08`, period 4 keeps its start on `2026-01-09` and ends on `2026-01-13`.
 
-These flows are asserted by `WorkingCapitalLoanDelinquencyResetInsidePauseTest` and by the E2E scenarios UC17–UC19 of `WorkingCapitalDelinquencyReset.feature`.
+**UNDO_RESET variant:** the same pause of `2026-01-08 .. 2026-01-12` and reset on `2026-01-09`, with the reset undone on `2026-01-10` before the RESUME on that day. The undo clears the flags but keeps the cut, so the RESUME gives the same dates: period 3 `[2026-01-07 .. 2026-01-08]` and period 4 `[2026-01-09 .. 2026-01-13]`, with no overlap.
+
+These flows are asserted by `WorkingCapitalLoanDelinquencyResetInsidePauseTest` and by the E2E scenarios UC17–UC29 of `WorkingCapitalDelinquencyReset.feature`.
 
 === Scenario #4: RESCHEDULE Action Without Affecting EIR
 

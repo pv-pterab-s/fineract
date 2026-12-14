@@ -37,15 +37,28 @@ class WorkingCapitalLoanDelinquencyPauseUtilsTest {
     private static final LocalDate PAUSE_END = LocalDate.of(2026, 1, 13);
 
     @Test
-    void activeRestartResetDates_keepsOnlyActiveResetsThatStartedANewPeriod() {
+    void restartResetDates_keepsEveryResetThatStartedANewPeriodEvenWhenUndone() {
+        // the undo leaves the cut in place, so an undone restart reset is still a boundary
         final WorkingCapitalLoanDelinquencyAction undoneRestart = reset(LocalDate.of(2026, 1, 5), true);
         undoneRestart.setEndDate(LocalDate.of(2026, 1, 6));
         final WorkingCapitalLoanDelinquencyAction flagOnlyReset = reset(LocalDate.of(2026, 1, 8), false);
 
         final List<LocalDate> dates = WorkingCapitalLoanDelinquencyPauseUtils
-                .activeRestartResetDates(List.of(pause(), undoneRestart, flagOnlyReset, reset(RESET_DATE, true)));
+                .restartResetDates(List.of(pause(), undoneRestart, flagOnlyReset, reset(RESET_DATE, true)));
 
-        assertThat(dates).containsExactly(RESET_DATE);
+        assertThat(dates).containsExactly(LocalDate.of(2026, 1, 5), RESET_DATE);
+    }
+
+    @Test
+    void rescheduledToDate_periodRestartedInsidePauseByAnUndoneReset_stillCountsThePauseFromTheReset() {
+        final WorkingCapitalLoanDelinquencyAction undoneReset = reset(RESET_DATE, true);
+        undoneReset.setEndDate(RESET_DATE.plusDays(1));
+
+        final LocalDate toDate = WorkingCapitalLoanDelinquencyRangeScheduleEvaluationUtils.calculateRescheduledToDate(RESET_DATE, 3, 6,
+                DelinquencyFrequencyType.DAYS, null, List.of(pause(), undoneReset));
+
+        // 6 days from the reset end on 17 Jan, extended by the pause days 12 and 13 Jan only, not 11 Jan
+        assertThat(toDate).isEqualTo(LocalDate.of(2026, 1, 19));
     }
 
     @Test
