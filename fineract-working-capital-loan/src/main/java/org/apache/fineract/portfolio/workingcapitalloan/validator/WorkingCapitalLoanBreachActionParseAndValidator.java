@@ -398,11 +398,6 @@ public class WorkingCapitalLoanBreachActionParseAndValidator extends ParseAndVal
         return anchorDate.map(anchor -> anchor.plusDays(getBreachGraceDays(workingCapitalLoan)));
     }
 
-    private Optional<LocalDate> firstActualDisbursementDate(final WorkingCapitalLoan workingCapitalLoan) {
-        return workingCapitalLoan.getDisbursementDetails().stream().map(WorkingCapitalLoanDisbursementDetails::getActualDisbursementDate)
-                .filter(Objects::nonNull).min(LocalDate::compareTo);
-    }
-
     private int getBreachGraceDays(final WorkingCapitalLoan workingCapitalLoan) {
         final WorkingCapitalLoanProductRelatedDetails details = workingCapitalLoan.getLoanProductRelatedDetails();
         return (details == null || details.getBreachGraceDays() == null) ? 0 : details.getBreachGraceDays();

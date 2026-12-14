@@ -22,11 +22,13 @@ import java.util.Comparator;
 
 /**
  * Orders actual disbursement details chronologically, using the persisted detail ID to break ties on the same date.
+ * Details that were not disbursed yet (null actual disbursement date) sort last, so the comparator is safe to use on
+ * unfiltered streams.
  */
 public final class WorkingCapitalLoanDisbursementDetailsComparator {
 
     public static final Comparator<WorkingCapitalLoanDisbursementDetails> ACTUAL_DISBURSEMENT_ORDER = Comparator
-            .comparing(WorkingCapitalLoanDisbursementDetails::getActualDisbursementDate)
+            .comparing(WorkingCapitalLoanDisbursementDetails::getActualDisbursementDate, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(WorkingCapitalLoanDisbursementDetails::getId, Comparator.nullsLast(Comparator.naturalOrder()));
 
     private WorkingCapitalLoanDisbursementDetailsComparator() {}

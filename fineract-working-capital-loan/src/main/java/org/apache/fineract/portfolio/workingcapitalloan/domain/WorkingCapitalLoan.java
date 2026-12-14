@@ -35,7 +35,6 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import lombok.Getter;
 import lombok.Setter;
@@ -232,10 +231,8 @@ public class WorkingCapitalLoan extends AbstractAuditableWithUTCDateTimeCustom<L
      * The earliest non-null actual disbursement date, or {@code null} when nothing was disbursed yet.
      */
     public LocalDate getFirstActualDisbursementDate() {
-        return disbursementDetails.stream() //
+        return Optional.ofNullable(getFirstActualDisbursement()) //
                 .map(WorkingCapitalLoanDisbursementDetails::getActualDisbursementDate) //
-                .filter(Objects::nonNull) //
-                .min(LocalDate::compareTo) //
                 .orElse(null);
     }
 
