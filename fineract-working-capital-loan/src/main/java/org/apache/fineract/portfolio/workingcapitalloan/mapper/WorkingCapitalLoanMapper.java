@@ -166,13 +166,12 @@ public interface WorkingCapitalLoanMapper {
             timelineData.setApprovedByLastname(loan.getApprovedBy().getLastname());
             timelineData.setApprovedOnDate(loan.getApprovedOnDate());
         }
-        final WorkingCapitalLoanDisbursementDetails firstDisbursement = loan.getDisbursementDetails().stream()
-                .filter(d -> d.getActualDisbursementDate() != null).findFirst().orElse(null);
+        final WorkingCapitalLoanDisbursementDetails firstDisbursement = loan.getFirstActualDisbursement();
         if (firstDisbursement != null && firstDisbursement.getDisbursedBy() != null) {
+            timelineData.setActualDisbursementDate(firstDisbursement.getActualDisbursementDate());
             timelineData.setDisbursedByUsername(firstDisbursement.getDisbursedBy().getUsername());
             timelineData.setDisbursedByFirstname(firstDisbursement.getDisbursedBy().getFirstname());
             timelineData.setDisbursedByLastname(firstDisbursement.getDisbursedBy().getLastname());
-            timelineData.setActualDisbursementDate(firstDisbursement.getActualDisbursementDate());
         }
         timelineData.setClosedOnDate(loan.getClosedOnDate());
         if (loan.getClosedBy() != null) {
