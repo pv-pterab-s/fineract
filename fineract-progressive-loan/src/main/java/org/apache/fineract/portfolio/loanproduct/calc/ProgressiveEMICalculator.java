@@ -746,7 +746,12 @@ public final class ProgressiveEMICalculator implements EMICalculator {
         calculateOutstandingBalance(scheduleModel);
         calculateLastUnpaidRepaymentPeriodEMI(scheduleModel, calculateFromRepaymentPeriodDueDate);
         if (onlyOnActualModelShouldApply) {
-            checkAndAdjustEmiIfNeededOnRelatedRepaymentPeriods(scheduleModel, relatedRepaymentPeriods);
+            // Evening-out compares neighboring EMIs. Interest-only grace periods must not be in that list.
+            final List<RepaymentPeriod> amortizingRelatedPeriods = relatedRepaymentPeriods.stream()
+                    .filter(rp -> !rp.isPrincipalPaymentGrace()).toList();
+            if (!amortizingRelatedPeriods.isEmpty()) {
+                checkAndAdjustEmiIfNeededOnRelatedRepaymentPeriods(scheduleModel, amortizingRelatedPeriods);
+            }
         }
     }
 
@@ -754,6 +759,7 @@ public final class ProgressiveEMICalculator implements EMICalculator {
     public void updateModelRepaymentPeriodsDuringReAge(final ProgressiveLoanInterestScheduleModel scheduleModel,
             final LocalDate reAgePeriodStartDate, final LocalDate reAgeFirstDueDate, final LocalDate targetDate,
             final LoanApplicationTerms loanApplicationTerms, final MathContext mc) {
+        liftPrincipalPaymentGrace(scheduleModel);
         final Money futureCreditedPrincipals = scheduleModel.repaymentPeriods().stream()
                 .filter(rp -> !rp.getFromDate().isBefore(targetDate)).filter(rp -> rp.getDueDate().isAfter(targetDate))
                 .map(RepaymentPeriod::getCreditedPrincipal).reduce(scheduleModel.zero(), Money::add);
@@ -871,6 +877,7 @@ public final class ProgressiveEMICalculator implements EMICalculator {
     @Override
     public void updateModelRepaymentPeriodsDuringReAmortization(final ProgressiveLoanInterestScheduleModel model,
             final LocalDate transactionDate) {
+        liftPrincipalPaymentGrace(model);
         moveOutstandingAmountsFromPeriodsBeforeTransactionDate(model.repaymentPeriods(), transactionDate);
         final List<RepaymentPeriod> reAmortizedPeriods = model.repaymentPeriods().stream()
                 .filter(rp -> rp.getDueDate().isAfter(transactionDate)).toList();
@@ -883,6 +890,7 @@ public final class ProgressiveEMICalculator implements EMICalculator {
     @Override
     public void updateModelRepaymentPeriodsDuringReAmortizationWithEqualInterestSplit(final ProgressiveLoanInterestScheduleModel model,
             final LocalDate transactionDate) {
+        liftPrincipalPaymentGrace(model);
         final MathContext mc = model.mc();
         final List<RepaymentPeriod> periodsBeforeTransactionDate = model.repaymentPeriods().stream()
                 .filter(rp -> !rp.getDueDate().isAfter(transactionDate) && !rp.isFullyPaid()).toList();
@@ -1297,9 +1305,6 @@ public final class ProgressiveEMICalculator implements EMICalculator {
                     .toList().iterator();//
 
             relatedRepaymentPeriods.forEach(relatedRepaymentPeriod -> {
-                if (relatedRepaymentPeriod.isPrincipalPaymentGrace()) {
-                    return;
-                }
                 if (!relatedPeriodFromNewModelIterator.hasNext()) {
                     return;
                 }
@@ -1686,29 +1691,45 @@ public final class ProgressiveEMICalculator implements EMICalculator {
         }
     }
 
+    private void liftPrincipalPaymentGrace(final ProgressiveLoanInterestScheduleModel scheduleModel) {
+        scheduleModel.repaymentPeriods().forEach(rp -> rp.setPrincipalPaymentGrace(false));
+        scheduleModel.liftPrincipalGrace();
+    }
+
     private void applyPrincipalMoratoriumIfRequired(List<RepaymentPeriod> repaymentPeriods,
             ProgressiveLoanInterestScheduleModel scheduleModel) {
         if (repaymentPeriods.isEmpty()) {
             return;
         }
-        repaymentPeriods.forEach(rp -> rp.setPrincipalPaymentGrace(false));
-        Integer graceOnPrincipalPayment = scheduleModel.loanProductRelatedDetail().getGraceOnPrincipalPayment();
+        final List<RepaymentPeriod> allPeriods = scheduleModel.repaymentPeriods();
+        allPeriods.forEach(rp -> rp.setPrincipalPaymentGrace(false));
+        if (scheduleModel.isPrincipalGraceLifted()) {
+            return;
+        }
+        final Integer graceOnPrincipalPayment = scheduleModel.loanProductRelatedDetail().getGraceOnPrincipalPayment();
         if (graceOnPrincipalPayment == null || graceOnPrincipalPayment <= 0) {
             return;
         }
-        int gracePeriods = Math.min(graceOnPrincipalPayment, repaymentPeriods.size());
-        List<RepaymentPeriod> gracePeriodsList = repaymentPeriods.subList(0, gracePeriods);
-        gracePeriodsList.forEach(period -> {
-            Money interestOnlyEmi = period.getDueInterest();
-            period.setEmi(interestOnlyEmi);
-            period.setOriginalEmi(interestOnlyEmi);
-            period.setPrincipalPaymentGrace(true);
+        final int gracePeriods = Math.min(graceOnPrincipalPayment, allPeriods.size());
+        final LocalDate sliceFirstDueDate = repaymentPeriods.getFirst().getDueDate();
+        allPeriods.subList(0, gracePeriods).forEach(period -> {
+            // Only rewrite EMI for periods inside the slice being recalculated. Periods before the slice keep
+            // whatever principal they already have (e.g. after re-amortization); the grace sticker follows that.
+            if (!period.getDueDate().isBefore(sliceFirstDueDate)) {
+                final Money interestOnlyEmi = period.getDueInterest();
+                period.setEmi(interestOnlyEmi);
+                period.setOriginalEmi(interestOnlyEmi);
+                period.setPrincipalPaymentGrace(true);
+            } else if (period.getDuePrincipal().isZero()) {
+                period.setPrincipalPaymentGrace(true);
+            }
         });
-        if (gracePeriods == repaymentPeriods.size()) {
+        final List<RepaymentPeriod> amortizingPeriods = repaymentPeriods.stream().filter(rp -> !rp.isPrincipalPaymentGrace()).toList();
+        if (amortizingPeriods.isEmpty()) {
             return;
         }
         calculateOutstandingBalance(scheduleModel);
-        calculateEMIOnActualModel(repaymentPeriods.subList(gracePeriods, repaymentPeriods.size()), scheduleModel);
+        calculateEMIOnActualModel(amortizingPeriods, scheduleModel);
     }
 
     private void applyInterestMoratoriumIfRequired(final ProgressiveLoanInterestScheduleModel scheduleModel) {
