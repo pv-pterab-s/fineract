@@ -19,6 +19,7 @@
 package org.apache.fineract.test.stepdef.loan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 import io.cucumber.datatable.DataTable;
 import io.cucumber.java.en.Then;
@@ -128,11 +129,22 @@ public class WorkingCapitalAmortizationScheduleStepDef extends AbstractStepDef {
                 .toList();
         assertThat(fullyPaidPeriods).as("fully paid amortization periods").isNotEmpty();
 
+        // Within one unit of the currency, not to the exact figure. Two things stop these being the same number.
+        //
+        // A period is picked out as fully paid by comparing the amounts as they are reported, and those are rounded to
+        // the currency - so an instalment of 47.2222 collected as 47.22 looks exactly paid while it is a fraction
+        // short. And the reported amortization is the step the running fee total took that period, where the total is
+        // carried exactly and rounded once; the expected column rounds every period before adding it. The two
+        // therefore sit up to a unit apart on any given period even though the running totals track each other, and
+        // that is the intended trade: the total is what has to close on the fee exactly, so it is the total that is
+        // measured accurately and the periods that are its differences.
         final SoftAssertions assertions = new SoftAssertions();
         for (final ProjectedAmortizationSchedulePaymentData payment : fullyPaidPeriods) {
+            final BigDecimal expectedAmortization = payment.getExpectedAmortizationAmount();
+            final BigDecimal oneCurrencyUnit = BigDecimal.ONE.movePointLeft(expectedAmortization.scale());
             assertions.assertThat(payment.getActualAmortizationAmount()) //
                     .as("payment[%s].actualAmortizationAmount", payment.getPaymentNo()) //
-                    .isEqualByComparingTo(payment.getExpectedAmortizationAmount());
+                    .isCloseTo(expectedAmortization, within(oneCurrencyUnit));
         }
         assertions.assertAll();
     }

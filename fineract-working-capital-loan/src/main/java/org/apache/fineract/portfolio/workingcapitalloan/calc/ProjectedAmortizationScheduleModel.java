@@ -828,6 +828,11 @@ public final class ProjectedAmortizationScheduleModel {
         // Carried alongside the rounded total because only the total may be rounded: rounding each period before
         // adding it drops a fraction of a cent every time, and the fee then closes short of itself.
         BigDecimal unroundedCumulativeActualAmort = BigDecimal.ZERO;
+        // And the same total again, measured the way the expected column measures itself - every period rounded before
+        // it is added. Nothing reports this figure; it exists only to rewind the expected column at a settled period,
+        // and it has to share that column's units or the rewind stops being a no-op for an instalment paid in full and
+        // on time, which would move the plan of a loan that is behaving perfectly.
+        BigDecimal rewindBasis = BigDecimal.ZERO;
         BigDecimal cumulativeExpectedAmort = BigDecimal.ZERO;
         BigDecimal runningActualBalance = netDisb;
         for (int i = 0; i < scheduleTerm(); i++) {
@@ -854,11 +859,11 @@ public final class ProjectedAmortizationScheduleModel {
             // than what they had really paid down.
             if (hasPositivePayment) {
                 // The period earns whatever the running total moved by, so the figure shown, the figure accumulated
-                // and the figure the balance is carried on are all one number. The total is rounded, because the
-                // settled-period rewind below assigns it onto the expected one, which comes from a list of Money and
-                // is already rounded - the assignment is only the no-op it is meant to be for an instalment paid in
-                // full and on time if both were measured the same way. Only the total, though: rounding period by
-                // period drops a fraction of a cent each time, which is what left a large payment short of the fee.
+                // and the figure the balance is carried on are all one number. The running total is kept exact and
+                // rounded once, rather than accumulated from periods rounded one by one: a per-period rounding drops a
+                // fraction of a cent every period, and over a few hundred of them the sum wanders several cents off,
+                // which is what left a large payment short of the fee. The rewind below reads rewindBasis rather than
+                // this figure precisely because the two are measured differently - see its comment.
                 // Capped at the fee, so the periods sum to exactly the fee however the rounding falls: the last one
                 // absorbs the residual instead of the loan booking a cent of income it never held, and a balance
                 // carried on the same figures closes at exactly zero.
@@ -866,6 +871,7 @@ public final class ProjectedAmortizationScheduleModel {
                 unroundedCumulativeActualAmort = unroundedCumulativeActualAmort.add(actualAmortizations.get(i), mc).min(discountFee);
                 cumulativeActualAmort = money(unroundedCumulativeActualAmort).getAmount();
                 actualAmortization = cumulativeActualAmort.subtract(cumulativeActualBefore, mc);
+                rewindBasis = rewindBasis.add(money(actualAmortizations.get(i)).getAmount(), mc).min(discountFee);
                 runningActualBalance = runningActualBalance.subtract(periodPayment, mc).add(actualAmortization, mc);
                 incomeModification = actualAmortization.subtract(safeExpectedAmort, mc);
             } else {
@@ -890,7 +896,7 @@ public final class ProjectedAmortizationScheduleModel {
             // really earned, so a loan two instalments behind shows the same fee balance two days later. A nil payment
             // earns nothing, which is exactly what a missed instalment should do to the fee.
             if (periodPayment != null) {
-                cumulativeExpectedAmort = cumulativeActualAmort;
+                cumulativeExpectedAmort = rewindBasis;
             }
         }
 
@@ -1042,7 +1048,7 @@ public final class ProjectedAmortizationScheduleModel {
         final List<BigDecimal> actualAmortizationsByDay = settledPaymentsByDate == null ? List.of()
                 : computeActualAmortizations(planAmortizations, paymentsByDay(settledPaymentsByDate, period), period);
         BigDecimal cumulativeExpected = BigDecimal.ZERO;
-        BigDecimal unroundedCumulativeActual = BigDecimal.ZERO;
+        BigDecimal rewindBasis = BigDecimal.ZERO;
         for (int dayIndex = 1; dayIndex <= period; dayIndex++) {
             cumulativeExpected = cumulativeExpected.add(amounts.get(dayIndex - 1), mc);
             final LocalDate periodDate = dateOfPeriod(dayIndex);
@@ -1050,17 +1056,17 @@ public final class ProjectedAmortizationScheduleModel {
             if (paid == null) {
                 continue;
             }
-            // The running total is carried exactly and only the total is rounded to the currency, exactly as
-            // buildPayments carries the same figure: this is the residual the settle works from, so measuring it any
-            // other way than the rewind it is predicting leaves the deferred balance closing off zero. Rounding each
-            // period instead lets the drift accumulate, which is what left a large payment a cent short of the fee.
+            // Every period rounded before it is added, which is how the rewind in buildPayments measures the same
+            // running total: this is the residual the settle works from, so measuring it any other way than the rewind
+            // it is predicting leaves the deferred balance closing off zero, and an instalment paid in full and on time
+            // stops being the no-op it has to be.
             //
             // Deliberately uncapped, though. Capping what the payments have earned at the fee looks harmless - they can
             // never earn more than there is - but rounding can put their sum a cent either side of it. Holding the
             // total down to the fee swallows an overshoot the settle exists to take back off, and the schedule then
             // closes on a negative deferred balance.
-            unroundedCumulativeActual = unroundedCumulativeActual.add(actualAmortizationsByDay.get(dayIndex - 1), mc);
-            cumulativeExpected = money(unroundedCumulativeActual).getAmount();
+            rewindBasis = rewindBasis.add(money(actualAmortizationsByDay.get(dayIndex - 1)).getAmount(), mc);
+            cumulativeExpected = rewindBasis;
         }
         // Signed on purpose. Rounding each period to the currency scale can push the booked amortization a cent past
         // the fee, and the settle below needs to see that overshoot to take it back off; clamping here would hide it
@@ -1143,7 +1149,15 @@ public final class ProjectedAmortizationScheduleModel {
             // continues from what the borrower actually owes rather than from instalments the plan merely assumed. Only
             // periods that have not come round yet keep the schedule they were written with. A backdated payment lands
             // earlier in this same walk and takes the periods after it with it.
-            prevBalance = actualBalance;
+            //
+            // Never from less than nothing, though. A borrower who has handed over more than the payable owes nothing,
+            // and nothing is what the periods after that have to project: accruing on a negative balance grows it
+            // further from zero every period and makes each one amortize a negative amount, which is a period
+            // un-earning fee the payments have already earned. Summed back up as the fee still outstanding, that
+            // phantom lands on the closing period and drives the deferred fee balance below zero. The allocator caps
+            // the principal it hands over here at what is owed, so a real loan does not reach this; the projection
+            // should not depend on that to stay coherent.
+            prevBalance = MathUtil.negativeToZero(actualBalance);
         }
         return new BalancesAndAmortizations(balances, expectedAmortizations, prevBalance, billedPayments, planAmortizations);
     }
