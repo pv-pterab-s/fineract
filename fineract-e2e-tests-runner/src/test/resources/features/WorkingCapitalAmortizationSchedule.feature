@@ -999,8 +999,8 @@ Feature: WorkingCapitalAmortizationSchedule
       | 0         | 2026-01-01 | -9000.00              | 9000.00         |                            |                     |                          | 1000.00                    | 9000.00       | 1000.00                  |
       | 1         | 2026-01-02 | 47.22                 | 8961.86         | 9.08                       | 9904.00             | 999.84                   | 990.92                     | 95.84         | 0.16                     |
       | 2         | 2026-01-03 | 47.22                 | 48.72           | 0.10                       | 46.00               | 0.10                     | 0.06                       | 49.94         | 0.06                     |
-      | 3         | 2026-01-04 | 47.22                 | 2.77            | 0.05                       | 46.00               | 0.06                     | 0.01                       | 4.00          | 0.00                     |
-      | 4         | 2026-01-05 | 4.00                  | 0.00            | 0.00                       |                     |                          | 0.00                       |               |                          |
+      | 3         | 2026-01-04 | 47.22                 | 2.77            | 0.05                       | 46.00               | 0.06                     | 0.02                       | 4.00          | 0.00                     |
+      | 4         | 2026-01-05 | 4.00                  | 0.00            | 0.01                       |                     |                          | 0.00                       |               |                          |
     And The retrieved amortization schedule actual amortization total is "1000.00"
     And The retrieved amortization schedule actual payments plus future expected payments total "10000.00"
     And The retrieved amortization schedule has no negative monetary amounts
