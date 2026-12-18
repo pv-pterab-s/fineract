@@ -52,6 +52,11 @@ public class WorkingCapitalLoanLifecycleStateMachine {
             loan.setClosedOnDate(null);
             loan.setClosedBy(null);
         }
+        if (newStatus.isOverpaid()) {
+            loan.setOverpaidOnDate(transitionDate);
+        } else {
+            loan.setOverpaidOnDate(null);
+        }
     }
 
     public boolean canTransition(final WorkingCapitalLoanEvent event, final WorkingCapitalLoan loan) {
