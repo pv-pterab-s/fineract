@@ -280,18 +280,21 @@ public class WorkingCapitalLoanProductCRUDTest {
     @Test
     public void testUpdateWorkingCapitalLoanProductBreachGraceDays() {
         // Given - product created with default breachGraceDays = 0
+        final GetWorkingCapitalLoanProductsTemplateResponse template = wclProductHelper.retrieveTemplate();
+        final WorkingCapitalBreachData breach = getBreachData(template);
+        assertNotNull(breach);
         final String uniqueName = "Test wcl Product " + UUID.randomUUID().toString().substring(0, 8);
         final String uniqueShortName = Utils.uniqueRandomStringGenerator("", 4);
         final PostWorkingCapitalLoanProductsRequest createRequest = new WorkingCapitalLoanProductTestBuilder().withName(uniqueName)
-                .withShortName(uniqueShortName).build();
+                .withShortName(uniqueShortName).withBreachId(breach.getId()).build();
         final Long productId = wclProductHelper.createWorkingCapitalLoanProduct(createRequest).getResourceId();
         final GetWorkingCapitalLoanProductsProductIdResponse afterCreate = wclProductHelper
                 .retrieveWorkingCapitalLoanProductById(productId);
         assertEquals(0, afterCreate.getBreachGraceDays());
 
         // When - update breachGraceDays to 7
-        final PutWorkingCapitalLoanProductsProductIdRequest updateRequest = new WorkingCapitalLoanProductTestBuilder().withName(uniqueName)
-                .withShortName(uniqueShortName).withBreachGraceDays(7).buildUpdateRequest();
+        final PutWorkingCapitalLoanProductsProductIdRequest updateRequest = new PutWorkingCapitalLoanProductsProductIdRequest()
+                .breachGraceDays(7).locale("en");
         wclProductHelper.updateWorkingCapitalLoanProductById(productId, updateRequest);
 
         // Then
