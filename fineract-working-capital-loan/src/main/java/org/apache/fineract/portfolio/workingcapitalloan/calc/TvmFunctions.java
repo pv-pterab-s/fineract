@@ -20,12 +20,15 @@ package org.apache.fineract.portfolio.workingcapitalloan.calc;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
+import java.util.List;
 
 /**
  * Time Value of Money (TVM) utility functions for working capital loan calculations.
  *
  * <ul>
- * <li>{@link #rate} — periodic interest rate via Newton-Raphson (Excel RATE equivalent)</li>
+ * <li>{@link #rate} — periodic interest rate via Newton-Raphson (Excel RATE equivalent), for a uniform annuity</li>
+ * <li>{@link #irr} — internal rate of return via Newton-Raphson (Excel IRR equivalent), for an arbitrary cash-flow
+ * series (e.g. a schedule whose final payment is a smaller remainder)</li>
  * <li>{@link #discountFactor} — present value discount factor: {@code 1 / (1 + r)^days}</li>
  * </ul>
  */
@@ -119,6 +122,105 @@ public final class TvmFunctions {
         }
 
         throw new IllegalStateException("RATE did not converge after " + MAX_ITERATIONS + " iterations");
+    }
+
+    /**
+     * Solves for the internal rate of return, deriving the initial Newton-Raphson guess from the cash-flow series via
+     * {@link #estimateInitialGuess} (day-0 flow as the present value, the first payment as the representative periodic
+     * payment). This avoids running a full uniform-annuity {@link #rate} solve purely to seed the IRR search — the
+     * linear estimate is already the point that solve would start from, and the IRR sits close to it.
+     *
+     * @see #irr(List, BigDecimal, MathContext)
+     */
+    public static BigDecimal irr(final List<BigDecimal> cashFlows, final MathContext mc) {
+        if (cashFlows == null || cashFlows.size() < 2) {
+            throw new IllegalArgumentException("cashFlows must contain at least two entries");
+        }
+        final int nper = cashFlows.size() - 1;
+        final BigDecimal pv = cashFlows.get(0).negate();
+        final BigDecimal pmt = cashFlows.get(1).negate();
+        return irr(cashFlows, estimateInitialGuess(nper, pmt, pv, mc), mc);
+    }
+
+    /**
+     * Solves for the internal rate of return of an arbitrary cash-flow series. Equivalent to Excel
+     * {@code IRR(values, guess)}.
+     *
+     * <p>
+     * Finds {@code r} satisfying: {@code Σ cf[k] / (1 + r)^k = 0} for {@code k = 0 .. cashFlows.size()-1}, where
+     * {@code cf[0]} is the day-0 flow (typically the negated outstanding balance).
+     *
+     * <p>
+     * Unlike {@link #rate}, this does not assume a uniform payment, so it correctly handles a schedule whose final
+     * payment is a smaller remainder. Seed the search with the uniform-annuity {@link #rate} result (mirrors the Excel
+     * {@code IRR(range, RATE(...))} pattern) for fast, stable convergence.
+     *
+     * @param cashFlows
+     *            the cash-flow series, index 0 = day-0 flow; must contain at least one sign change
+     * @param guess
+     *            the initial Newton-Raphson guess (e.g. the uniform-annuity rate)
+     * @param mc
+     *            math context for precision
+     * @return the periodic internal rate of return
+     * @throws IllegalArgumentException
+     *             if {@code cashFlows} is null or has fewer than two entries
+     * @throws IllegalStateException
+     *             if Newton-Raphson does not converge or hits a zero derivative
+     */
+    public static BigDecimal irr(final List<BigDecimal> cashFlows, final BigDecimal guess, final MathContext mc) {
+        if (cashFlows == null || cashFlows.size() < 2) {
+            throw new IllegalArgumentException("cashFlows must contain at least two entries");
+        }
+
+        // Zero-rate case: the r→0 limit of the NPV is the plain (undiscounted) sum of the cash flows. When that is
+        // ≈ 0 the IRR is 0 (e.g. a no-discount loan whose payments exactly repay the balance). Short-circuit so the
+        // result is exactly zero rather than a tiny Newton residual.
+        BigDecimal undiscountedSum = BigDecimal.ZERO;
+        for (final BigDecimal cf : cashFlows) {
+            undiscountedSum = undiscountedSum.add(cf, mc);
+        }
+        if (undiscountedSum.abs().compareTo(TOLERANCE) < 0) {
+            return BigDecimal.ZERO;
+        }
+
+        BigDecimal r = guess;
+
+        for (int iter = 0; iter < MAX_ITERATIONS; iter++) {
+            if (r.signum() == 0) {
+                r = TOLERANCE; // nudge away from zero to avoid division by zero
+            }
+
+            final BigDecimal onePlusR = BigDecimal.ONE.add(r, mc);
+
+            // f(r) = Σ cf[k] / (1+r)^k
+            // f'(r) = Σ −k·cf[k] / (1+r)^(k+1)
+            BigDecimal f = BigDecimal.ZERO;
+            BigDecimal fPrime = BigDecimal.ZERO;
+            BigDecimal discount = BigDecimal.ONE; // (1+r)^-k, starts at k=0
+            for (int k = 0; k < cashFlows.size(); k++) {
+                final BigDecimal cf = cashFlows.get(k);
+                f = f.add(cf.multiply(discount, mc), mc);
+                if (k > 0) {
+                    // −k·cf / (1+r)^(k+1) = −k·cf · discount / (1+r)
+                    final BigDecimal term = BigDecimal.valueOf(k).multiply(cf, mc).multiply(discount, mc).divide(onePlusR, mc);
+                    fPrime = fPrime.subtract(term, mc);
+                }
+                discount = discount.divide(onePlusR, mc);
+            }
+
+            if (fPrime.signum() == 0) {
+                throw new IllegalStateException("IRR: zero derivative at iteration " + iter + ", r=" + r);
+            }
+
+            final BigDecimal correction = f.divide(fPrime, mc);
+            r = r.subtract(correction, mc);
+
+            if (correction.abs().compareTo(TOLERANCE) < 0) {
+                return r;
+            }
+        }
+
+        throw new IllegalStateException("IRR did not converge after " + MAX_ITERATIONS + " iterations");
     }
 
     /**

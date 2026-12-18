@@ -198,8 +198,6 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
         final int splitDayIndex = (int) ChronoUnit.DAYS.between(loanDisbursementDate, businessDate);
         final LocalDate modelRateChangeDate = model.expectedDisbursementDate().plusDays(splitDayIndex);
 
-        model.clearLastRateSegment();
-
         calculator.applyRateChange(model, newRate, modelRateChangeDate);
 
         scheduleRepositoryWrapper.writeModel(loan, model);
