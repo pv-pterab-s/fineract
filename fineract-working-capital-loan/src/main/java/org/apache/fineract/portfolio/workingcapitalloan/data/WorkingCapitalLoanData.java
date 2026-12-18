@@ -101,6 +101,9 @@ public class WorkingCapitalLoanData implements Serializable {
     private Integer breachGraceDays;
     private StringEnumOptionData breachStartType;
     private BigDecimal totalPaymentVolume;
+    private BigDecimal annualEir;
+    private BigDecimal paymentAmount;
+    private StringEnumOptionData paymentAmountCalculationStrategy;
     private LocalDate delinquencyStartDate;
     private LocalDate breachStartDate;
     private WorkingCapitalLoanCollectionData delinquent;
