@@ -61,4 +61,8 @@ public interface ProjectedAmortizationLoanModelRepository
     List<Long> findLoanIdsRequiringModelRecalculation(@Param("loanIds") Collection<Long> loanIds,
             @Param("allowedLoanStatuses") Collection<LoanStatus> allowedLoanStatuses, @Param("modelVersion") String modelVersion);
 
+    /**
+     * Discards the loan's stored model. Returns how many rows went, so a loan with no model is a no-op, not an error.
+     */
+    long deleteByLoanId(Long loanId);
 }

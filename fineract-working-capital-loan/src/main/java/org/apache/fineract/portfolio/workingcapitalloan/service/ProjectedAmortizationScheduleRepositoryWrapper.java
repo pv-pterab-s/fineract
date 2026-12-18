@@ -31,4 +31,10 @@ public interface ProjectedAmortizationScheduleRepositoryWrapper {
 
     void writeModel(@NonNull WorkingCapitalLoan loan, @NonNull ProjectedAmortizationScheduleModel model);
 
+    /**
+     * Deletes the loan's stored model outright, so the next {@link #writeModel} starts a fresh row instead of
+     * overwriting the one the previous state calculated. A loan with no model is left alone.
+     */
+    void removeModel(Long loanId);
+
 }

@@ -34,6 +34,12 @@ public interface WorkingCapitalLoanBreachScheduleService {
 
     boolean hasSchedule(Long loanId);
 
+    /**
+     * Deletes every breach period of the loan. Returns whether anything was there to delete, so callers can tell a loan
+     * that never had a schedule from one whose schedule just went.
+     */
+    boolean removeSchedule(WorkingCapitalLoan loan);
+
     List<WorkingCapitalLoanBreachScheduleData> retrieveBreachSchedule(Long loanId);
 
     boolean evaluateBreachOnDate(WorkingCapitalLoanBreachSchedule period, LocalDate businessDate);

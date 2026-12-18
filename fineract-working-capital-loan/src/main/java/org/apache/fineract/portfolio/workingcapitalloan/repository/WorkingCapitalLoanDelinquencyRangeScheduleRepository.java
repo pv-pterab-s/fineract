@@ -115,4 +115,7 @@ public interface WorkingCapitalLoanDelinquencyRangeScheduleRepository
             """)
     int clearResetBeforeActionStartDateFromLastActiveReset(@Param("loanId") Long loanId,
             @Param("actionStartDate") LocalDate actionStartDate, @Param("lastActiveResetStartDate") LocalDate lastActiveResetStartDate);
+
+    /** The range delinquency tags reference these periods, so they must be deleted first. */
+    long deleteByLoanId(Long loanId);
 }

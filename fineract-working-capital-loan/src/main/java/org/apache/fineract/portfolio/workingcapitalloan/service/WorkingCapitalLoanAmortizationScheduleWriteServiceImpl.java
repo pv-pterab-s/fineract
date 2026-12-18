@@ -326,12 +326,21 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
 
     @Override
     public void generateAndSaveAmortizationScheduleOnApproval(final WorkingCapitalLoan loan) {
-        generateAndSaveForApprovedLoanState(loan);
+        generateAndSaveFromExpectedDisbursement(loan);
     }
 
     @Override
     public void regenerateAmortizationScheduleOnUndoDisbursal(final WorkingCapitalLoan loan) {
-        generateAndSaveForApprovedLoanState(loan);
+        Validate.notNull(loan, "loan must not be null");
+        scheduleRepositoryWrapper.removeModel(loan.getId());
+        generateAndSaveFromExpectedDisbursement(loan);
+    }
+
+    @Override
+    public void regenerateAmortizationScheduleOnUndoApproval(final WorkingCapitalLoan loan) {
+        Validate.notNull(loan, "loan must not be null");
+        scheduleRepositoryWrapper.removeModel(loan.getId());
+        generateAndSaveFromExpectedDisbursement(loan);
     }
 
     private BigDecimal getWorkingCapitalLoanDiscountAmount(WorkingCapitalLoan loan) {
@@ -348,7 +357,12 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
         return discount;
     }
 
-    private void generateAndSaveForApprovedLoanState(final WorkingCapitalLoan loan) {
+    /**
+     * Projects the schedule a not yet disbursed loan is expected to follow. The principal is the approved one once the
+     * loan is approved, and the expected disbursement amount (the proposed principal) while it is still submitted; the
+     * discount follows the loan status the same way inside {@link #getWorkingCapitalLoanDiscountAmount}.
+     */
+    private void generateAndSaveFromExpectedDisbursement(final WorkingCapitalLoan loan) {
         Validate.notNull(loan, "loan must not be null");
 
         final WorkingCapitalLoanDisbursementDetails detail = loan.getDisbursementDetails() != null

@@ -39,4 +39,6 @@ public interface WorkingCapitalLoanBreachActionRepository extends JpaRepository<
             AND action.workingCapitalLoan.id = :loanId AND action.startDate <= :date AND (action.endDate IS NULL OR action.endDate >= :date)
             """)
     boolean isBreachDisabledAsOf(@Param("loanId") Long loanId, @Param("date") LocalDate date);
+
+    long deleteByWorkingCapitalLoanId(Long workingCapitalLoanId);
 }

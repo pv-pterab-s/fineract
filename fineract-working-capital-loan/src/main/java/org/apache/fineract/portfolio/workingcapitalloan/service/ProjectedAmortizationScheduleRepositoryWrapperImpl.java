@@ -61,6 +61,14 @@ public class ProjectedAmortizationScheduleRepositoryWrapperImpl implements Proje
         updateExpectedMaturityDate(loan, model);
     }
 
+    @Override
+    @Transactional
+    public void removeModel(final Long loanId) {
+        // Flushed so the row is gone before a same-transaction writeModel looks the loan up again and inserts anew.
+        repository.deleteByLoanId(loanId);
+        repository.flush();
+    }
+
     private void updateExpectedMaturityDate(final WorkingCapitalLoan loan, final ProjectedAmortizationScheduleModel model) {
         final LocalDate maturityDate = model.scheduledMaturityDate();
         if (maturityDate != null && !maturityDate.equals(loan.getExpectedMaturityDate())) {

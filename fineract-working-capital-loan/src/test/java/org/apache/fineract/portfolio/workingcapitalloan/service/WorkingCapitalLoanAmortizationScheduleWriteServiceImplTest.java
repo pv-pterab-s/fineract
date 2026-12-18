@@ -21,6 +21,8 @@ package org.apache.fineract.portfolio.workingcapitalloan.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -28,7 +30,10 @@ import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import org.apache.fineract.infrastructure.businessdate.domain.BusinessDateType;
 import org.apache.fineract.infrastructure.core.data.ApiParameterError;
 import org.apache.fineract.infrastructure.core.domain.FineractPlatformTenant;
 import org.apache.fineract.infrastructure.core.exception.PlatformApiDataValidationException;
@@ -36,21 +41,29 @@ import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
 import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.portfolio.workingcapitalloan.WorkingCapitalLoanConstants;
+import org.apache.fineract.portfolio.workingcapitalloan.calc.ProjectedAmortizationScheduleModel;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoan;
+import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDisbursementDetails;
 import org.apache.fineract.portfolio.workingcapitalloan.exception.WorkingCapitalLoanEirNotCalculableException;
 import org.apache.fineract.portfolio.workingcapitalloan.repository.WorkingCapitalLoanPeriodPaymentRateChangeRepository;
 import org.apache.fineract.portfolio.workingcapitalloan.repository.WorkingCapitalLoanRepository;
 import org.apache.fineract.portfolio.workingcapitalloan.repository.WorkingCapitalLoanTransactionRepository;
+import org.apache.fineract.portfolio.workingcapitalloanproduct.domain.WorkingCapitalAmortizationType;
 import org.apache.fineract.portfolio.workingcapitalloanproduct.domain.WorkingCapitalLoanProduct;
 import org.apache.fineract.portfolio.workingcapitalloanproduct.domain.WorkingCapitalLoanProductRelatedDetail;
 import org.apache.fineract.portfolio.workingcapitalloanproduct.domain.WorkingCapitalLoanProductRelatedDetails;
 import org.apache.fineract.portfolio.workingcapitalloanproduct.domain.WorkingCapitalPaymentAmountCalculationStrategy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 class WorkingCapitalLoanAmortizationScheduleWriteServiceImplTest {
+
+    private static final Long LOAN_ID = 3L;
 
     private final ProjectedAmortizationScheduleRepositoryWrapper scheduleRepositoryWrapper = mock(
             ProjectedAmortizationScheduleRepositoryWrapper.class);
@@ -62,6 +75,7 @@ class WorkingCapitalLoanAmortizationScheduleWriteServiceImplTest {
     void setUp() {
         ThreadLocalContextUtil.setTenant(new FineractPlatformTenant(1L, "default", "Default", "Asia/Kolkata", null));
         MoneyHelper.initializeTenantRoundingMode("default", 6);
+        ThreadLocalContextUtil.setBusinessDates(new HashMap<>(Map.of(BusinessDateType.BUSINESS_DATE, LocalDate.of(2026, 1, 2))));
     }
 
     @AfterEach
@@ -97,6 +111,53 @@ class WorkingCapitalLoanAmortizationScheduleWriteServiceImplTest {
         assertThrows(WorkingCapitalLoanEirNotCalculableException.class,
                 () -> service.generateAndSaveAmortizationScheduleOnDisbursement(loan, new BigDecimal("9000"), LocalDate.of(2026, 1, 1)));
         verify(scheduleRepositoryWrapper, never()).writeModel(any(), any());
+    }
+
+    /** Undoing the disbursement throws the disbursement-time model away before projecting the approved state again. */
+    @Test
+    void undoDisbursal_ShouldRemoveTheStoredModelBeforeWritingTheApprovedStateProjection() {
+        final WorkingCapitalLoan loan = notYetDisbursedLoan();
+        when(loan.isApproved()).thenReturn(true);
+        when(loan.getApprovedPrincipal()).thenReturn(new BigDecimal("9000"));
+        when(loan.getLoanProductRelatedDetails().getDiscountApproved()).thenReturn(BigDecimal.ZERO);
+
+        service.regenerateAmortizationScheduleOnUndoDisbursal(loan);
+
+        final InOrder order = inOrder(scheduleRepositoryWrapper);
+        order.verify(scheduleRepositoryWrapper).removeModel(LOAN_ID);
+        order.verify(scheduleRepositoryWrapper).writeModel(eq(loan), any());
+    }
+
+    /**
+     * Undoing the approval projects from the submitted values: the expected amount, not the (now zero) approved one.
+     */
+    @Test
+    void undoApproval_ShouldRemoveTheStoredModelBeforeWritingTheSubmittedStateProjection() {
+        final WorkingCapitalLoan loan = notYetDisbursedLoan();
+        when(loan.isSubmittedAndPendingApproval()).thenReturn(true);
+        when(loan.getApprovedPrincipal()).thenReturn(BigDecimal.ZERO);
+        when(loan.getLoanProductRelatedDetails().getDiscountProposed()).thenReturn(BigDecimal.ZERO);
+
+        service.regenerateAmortizationScheduleOnUndoApproval(loan);
+
+        final InOrder order = inOrder(scheduleRepositoryWrapper);
+        order.verify(scheduleRepositoryWrapper).removeModel(LOAN_ID);
+        final ArgumentCaptor<ProjectedAmortizationScheduleModel> model = ArgumentCaptor.forClass(ProjectedAmortizationScheduleModel.class);
+        order.verify(scheduleRepositoryWrapper).writeModel(eq(loan), model.capture());
+        assertEquals(0, new BigDecimal("9000").compareTo(model.getValue().netDisbursementAmount().getAmount()));
+    }
+
+    /** A calculable TPV loan with one tranche expected on 1 January 2026 for 9000, as submitted. */
+    private static WorkingCapitalLoan notYetDisbursedLoan() {
+        final WorkingCapitalLoan loan = loan(WorkingCapitalPaymentAmountCalculationStrategy.TPV, new BigDecimal("100000"),
+                new BigDecimal("18"));
+        when(loan.getId()).thenReturn(LOAN_ID);
+        when(loan.getLoanProductRelatedDetails().getAmortizationType()).thenReturn(WorkingCapitalAmortizationType.EIR);
+        final WorkingCapitalLoanDisbursementDetails detail = mock(WorkingCapitalLoanDisbursementDetails.class);
+        when(detail.getExpectedDisbursementDate()).thenReturn(LocalDate.of(2026, 1, 1));
+        when(detail.getExpectedAmount()).thenReturn(new BigDecimal("9000"));
+        when(loan.getDisbursementDetails()).thenReturn(List.of(detail));
+        return loan;
     }
 
     /** A loan whose product carries no default for any strategy input, so only the loan's own values count. */

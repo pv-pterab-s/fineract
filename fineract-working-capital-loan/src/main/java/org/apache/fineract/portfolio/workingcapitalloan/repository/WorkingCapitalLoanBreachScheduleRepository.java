@@ -56,4 +56,6 @@ public interface WorkingCapitalLoanBreachScheduleRepository extends JpaRepositor
               AND s.toDate >= :businessDate""")
     Optional<WorkingCapitalLoanBreachSchedule> findCurrentOpenPeriod(@Param("loanId") Long loanId,
             @Param("businessDate") LocalDate businessDate);
+
+    long deleteByLoanId(Long loanId);
 }

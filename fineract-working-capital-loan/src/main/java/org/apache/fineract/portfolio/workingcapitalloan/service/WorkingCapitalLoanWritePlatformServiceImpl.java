@@ -138,6 +138,7 @@ public class WorkingCapitalLoanWritePlatformServiceImpl implements WorkingCapita
     private final WorkingCapitalLoanChargeAccrualService chargeAccrualService;
     private final WorkingCapitalLoanTransactionFinder transactionFinder;
     private final WorkingCapitalLoanChargeWaiverDomainService chargeWaiverDomainService;
+    private final WorkingCapitalLoanUndoDisbursalCleanupService undoDisbursalCleanupService;
 
     @Override
     public CommandProcessingResult approveApplication(final Long loanId, final JsonCommand command) {
@@ -249,6 +250,10 @@ public class WorkingCapitalLoanWritePlatformServiceImpl implements WorkingCapita
         }
 
         this.loanRepository.saveAndFlush(loan);
+
+        // The approval-time projection is replaced by one made from the submitted values, now that the loan is back
+        // in submitted status with its proposed principal and discount in force.
+        this.amortizationScheduleWriteService.regenerateAmortizationScheduleOnUndoApproval(loan);
 
         createNote(command.stringValueOfParameterNamed(WorkingCapitalLoanConstants.noteParamName), loan);
 
@@ -459,7 +464,9 @@ public class WorkingCapitalLoanWritePlatformServiceImpl implements WorkingCapita
         loan.getLoanProductRelatedDetails().setDiscount(null);
         // Nothing is disbursed any more, so the active contractual principal falls back to the approved one.
         loan.getLoanProductRelatedDetails().setPrincipal(loan.getApprovedPrincipal());
-        amortizationScheduleWriteService.regenerateAmortizationScheduleOnUndoDisbursal(loan);
+        // Schedules, actions and rate changes all stem from the disbursement, so they go with it; the amortization
+        // schedule is projected anew from the approved state.
+        undoDisbursalCleanupService.discardDisbursementDerivedState(loan);
 
         this.loanRepository.saveAndFlush(loan);
 
