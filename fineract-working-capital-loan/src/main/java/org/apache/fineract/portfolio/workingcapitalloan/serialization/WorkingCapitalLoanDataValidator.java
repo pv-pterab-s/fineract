@@ -1202,17 +1202,31 @@ public class WorkingCapitalLoanDataValidator {
                 element);
         baseDataValidator.reset().parameter(WorkingCapitalLoanConstants.transactionDateParamName).value(transactionDate).notNull();
         if (transactionDate != null) {
+            // A credit balance refund can be backdated, with the same date rules as on a term/progressive loan: not
+            // into the future, not before the disbursement, not before the last repayment-like, refund or credit
+            // balance refund transaction, and not before the charge-off date of a charged-off loan.
             if (DateUtils.isDateInTheFuture(transactionDate)) {
                 baseDataValidator.reset().parameter(WorkingCapitalLoanConstants.transactionDateParamName)
                         .failWithCode("cannot.be.a.future.date");
             }
-            final LocalDate businessDate = DateUtils.getBusinessLocalDate();
             if (DateUtils.isBefore(transactionDate, loan.getFirstActualDisbursementDate())) {
                 baseDataValidator.reset().parameter(WorkingCapitalLoanConstants.transactionDateParamName)
                         .failWithCode("cannot.be.before.disbursal.date");
-            } else if (DateUtils.isBefore(transactionDate, businessDate)) {
-                throw new PlatformApiDataValidationException("validation.msg.wc.loan.credit.balance.refund.backdated.not.allowed",
-                        "Backdated credit balance refund is not allowed", WorkingCapitalLoanConstants.transactionDateParamName);
+            } else {
+                final LocalDate lastRepaymentOrRefundDate = this.transactionFinder.findLastRepaymentOrRefundDate(loan).orElse(null);
+                if (lastRepaymentOrRefundDate != null && DateUtils.isBefore(transactionDate, lastRepaymentOrRefundDate)) {
+                    baseDataValidator.reset().parameter(WorkingCapitalLoanConstants.transactionDateParamName).value(transactionDate)
+                            .failWithCodeAndMessage("cannot.be.before.last.repayment.or.refund.date",
+                                    "The credit balance refund date cannot be before the last repayment or refund date: "
+                                            + lastRepaymentOrRefundDate,
+                                    lastRepaymentOrRefundDate);
+                }
+                if (loan.isChargedOff() && DateUtils.isBefore(transactionDate, loan.getChargedOffOnDate())) {
+                    baseDataValidator.reset().parameter(WorkingCapitalLoanConstants.transactionDateParamName).value(transactionDate)
+                            .failWithCodeAndMessage("cannot.be.before.charge.off.date",
+                                    "The credit balance refund date cannot be before the charge-off date: " + loan.getChargedOffOnDate(),
+                                    loan.getChargedOffOnDate());
+                }
             }
         }
 
