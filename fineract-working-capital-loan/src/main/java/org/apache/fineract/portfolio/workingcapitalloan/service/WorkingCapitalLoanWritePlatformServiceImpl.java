@@ -1003,21 +1003,36 @@ public class WorkingCapitalLoanWritePlatformServiceImpl implements WorkingCapita
         transaction.setReversedOnDate(reversedOnDate);
         changes.put("reversedOnDate", reversedOnDate);
 
-        final List<WorkingCapitalLoanCharge> charges = this.chargeRepository.findByLoanIdAndActiveTrueOrderByDueDateAscIdAsc(loan.getId());
-        if (charges.isEmpty()) {
-            amortizationScheduleWriteService.applyRepaymentUndo(loan, transaction.getTransactionDate(),
-                    transaction.getAllocation().getPrincipalPortion());
-            updateBalanceOnUndoRepayment(loan, transaction.getTransactionAmount());
-        } else {
-            final List<WorkingCapitalLoanTransaction> transactionsToReprocess = transactionRepository
-                    .findByWcLoan_IdOrderByTransactionDateAscIdAsc(loan.getId()).stream()
-                    .filter(tr -> Objects.equals(tr.getId(), transaction.getId())).toList();
-            transactionReprocessingService.reprocessTransactions(loan, transactionsToReprocess);
-        }
+        final BigDecimal outstandingBeforeUndo = loan.getBalance() != null
+                ? MathUtil.nullToZero(loan.getBalance().getPrincipalOutstanding())
+                : BigDecimal.ZERO;
 
-        breachScheduleService.applyRepaymentUndo(loan.getId(), transaction.getTransactionDate(),
-                transaction.getAllocation().getPrincipalPortion());
-        delinquencyRangeScheduleService.applyRepaymentUndo(loan, reversedOnDate, transaction.getAllocation().getPrincipalPortion());
+        final List<WorkingCapitalLoanTransaction> allTransactions = transactionRepository
+                .findByWcLoan_IdOrderByTransactionDateAscIdAsc(loan.getId());
+        final boolean hasActiveCreditBalanceRefund = allTransactions.stream()
+                .anyMatch(tr -> !tr.isReversed() && tr.getTypeOf() == LoanTransactionType.CREDIT_BALANCE_REFUND);
+        if (hasActiveCreditBalanceRefund) {
+            transactionReprocessingService.reprocessTransactions(loan, allTransactions);
+            final BigDecimal outstandingAfterUndo = loan.getBalance() != null
+                    ? MathUtil.nullToZero(loan.getBalance().getPrincipalOutstanding())
+                    : BigDecimal.ZERO;
+            applyOutstandingPrincipalDeltaToSchedules(loan, reversedOnDate, outstandingBeforeUndo, outstandingAfterUndo);
+        } else {
+            final List<WorkingCapitalLoanCharge> charges = this.chargeRepository
+                    .findByLoanIdAndActiveTrueOrderByDueDateAscIdAsc(loan.getId());
+            if (charges.isEmpty()) {
+                amortizationScheduleWriteService.applyRepaymentUndo(loan, transaction.getTransactionDate(),
+                        transaction.getAllocation().getPrincipalPortion());
+                updateBalanceOnUndoRepayment(loan, transaction.getTransactionAmount());
+            } else {
+                final List<WorkingCapitalLoanTransaction> transactionsToReprocess = allTransactions.stream()
+                        .filter(tr -> Objects.equals(tr.getId(), transaction.getId())).toList();
+                transactionReprocessingService.reprocessTransactions(loan, transactionsToReprocess);
+            }
+            breachScheduleService.applyRepaymentUndo(loan.getId(), transaction.getTransactionDate(),
+                    transaction.getAllocation().getPrincipalPortion());
+            delinquencyRangeScheduleService.applyRepaymentUndo(loan, reversedOnDate, transaction.getAllocation().getPrincipalPortion());
+        }
 
         if (loan.getLoanProduct().getAccountingRule().isAccrualWithDeferredRevenueAmortization()) {
             accountingProcessor.postReversalJournalEntries(loan, transaction);
@@ -1102,6 +1117,25 @@ public class WorkingCapitalLoanWritePlatformServiceImpl implements WorkingCapita
         balance.setPrincipalPaid(currentTotalPaidPrincipal.subtract(amountSubtractFromPrincipal));
 
         this.balanceRepository.saveAndFlush(balance);
+    }
+
+    /**
+     * Reconciles the breach and delinquency range schedules with the net change in outstanding principal produced by a
+     * CBR-aware reprocess. When outstanding principal increases (over-refund "Credit Principal") the schedules are
+     * re-opened for that amount; when it decreases they are settled by the reduction. This replaces the incremental
+     * single-transaction delta, which cannot represent principal newly created by the refund.
+     */
+    private void applyOutstandingPrincipalDeltaToSchedules(final WorkingCapitalLoan loan, final LocalDate effectiveDate,
+            final BigDecimal outstandingBefore, final BigDecimal outstandingAfter) {
+        final BigDecimal delta = MathUtil.subtract(outstandingAfter, outstandingBefore);
+        if (MathUtil.isGreaterThanZero(delta)) {
+            breachScheduleService.applyRepaymentUndo(loan.getId(), effectiveDate, delta);
+            delinquencyRangeScheduleService.applyRepaymentUndo(loan, effectiveDate, delta);
+        } else if (MathUtil.isLessThanZero(delta)) {
+            final BigDecimal reduction = delta.negate();
+            breachScheduleService.applyRepayment(loan.getId(), effectiveDate, reduction);
+            delinquencyRangeScheduleService.applyRepayment(loan, effectiveDate, reduction);
+        }
     }
 
     private void updateBalanceOnCreditBalanceRefund(final WorkingCapitalLoan loan, final BigDecimal refundAmount) {

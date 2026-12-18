@@ -22,26 +22,6 @@ import java.util.List;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoan;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanTransaction;
 
-/**
- * Reprocesses transaction allocations for a Working Capital loan after a backdated transaction changes the
- * chronological order. (Transaction reversal is the other intended trigger but is not wired yet — it arrives with the
- * generic undo work in PS-3209.)
- *
- * <p>
- * Transactions themselves are never reversed or replayed — only the allocation split (principal/fee/penalty portions)
- * of affected transactions is recalculated. From those recomputed portions this service also rebuilds the loan balance
- * (paid amounts) and the amortization schedule.
- *
- * <p>
- * The delinquency and breach schedules are intentionally <em>not</em> rebuilt here: they are maintained incrementally
- * by the regular transaction flow. This is a known, accepted limitation for the current simple-scenario scope — a
- * backdated re-allocation that shifts principal between transactions can leave the per-period paid amounts slightly
- * stale, but only when a period boundary falls between the affected dates (the totals are unchanged).
- *
- * <p>
- * Allocation order only matters when payments compete for charge buckets. A loan without charges allocates every
- * repayment-like transaction to principal only, which is order-independent — reprocessing is a no-op in that case.
- */
 public interface WorkingCapitalLoanTransactionReprocessingService {
 
     void reprocessTransactions(WorkingCapitalLoan loan);

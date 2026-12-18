@@ -57,5 +57,6 @@ public interface WorkingCapitalLoanAmortizationScheduleWriteService {
      * chronological order. Used by transaction reprocessing, where re-allocation can change the principal portion
      * recorded on each transaction date.
      */
-    void rebuildScheduleFromPrincipalPayments(WorkingCapitalLoan loan, List<PrincipalPayment> principalPayments);
+    void rebuildScheduleFromPrincipalPayments(WorkingCapitalLoan loan, List<PrincipalPayment> principalPayments,
+            BigDecimal creditedPrincipalAmount);
 }

@@ -27,6 +27,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.fineract.infrastructure.core.service.MathUtil;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionType;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoan;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBalance;
@@ -72,9 +73,13 @@ public class WorkingCapitalLoanTransactionReprocessingServiceImpl implements Wor
     public void reprocessTransactions(final WorkingCapitalLoan loan, final List<WorkingCapitalLoanTransaction> allTransactions) {
         // Allocation order only matters when payments compete for charge buckets. Without charges, every
         // repayment-like transaction allocates to principal only — min(amount, outstanding) — which is
-        // order-independent, so a changed chronological order cannot change any allocation.
+        // order-independent, so a changed chronological order cannot change any allocation. A Credit Balance
+        // Refund (CBR) is the exception: it is an inverse-money-movement whose outcome depends on the recomputed
+        // overpayment, so a charge-free loan carrying a CBR must still be reprocessed.
         final List<WorkingCapitalLoanCharge> charges = chargeRepository.findByLoanIdAndActiveTrueOrderByDueDateAscIdAsc(loan.getId());
-        if (charges.isEmpty()) {
+        final boolean hasCreditBalanceRefund = allTransactions.stream()
+                .anyMatch(txn -> !txn.isReversed() && txn.getTypeOf() == LoanTransactionType.CREDIT_BALANCE_REFUND);
+        if (charges.isEmpty() && !hasCreditBalanceRefund) {
             log.debug("Skipping transaction reprocessing for WC loan {}: no active charges, allocations are order-independent",
                     loan.getId());
             return;
@@ -92,14 +97,16 @@ public class WorkingCapitalLoanTransactionReprocessingServiceImpl implements Wor
         balance.setFeePaid(BigDecimal.ZERO);
         balance.setPenaltyPaid(BigDecimal.ZERO);
         balance.setOverpaymentAmount(BigDecimal.ZERO);
+        balance.setPrincipalAdjustment(BigDecimal.ZERO);
         for (final WorkingCapitalLoanCharge charge : charges) {
             charge.setAmountPaid(BigDecimal.ZERO);
             charge.setPaid(false);
         }
 
-        // Re-allocate every non-reversed repayment-like transaction in chronological order.
+        // Re-allocate every non-reversed repayment-like transaction (and replay each CBR) in chronological order.
         final List<WorkingCapitalLoanTransaction> replayable = allTransactions.stream()
-                .filter(txn -> !txn.isReversed() && isRepaymentLike(txn.getTypeOf())).sorted(TRANSACTION_ORDER).toList();
+                .filter(txn -> !txn.isReversed() && (isRepaymentLike(txn.getTypeOf()) || isCreditBalanceRefund(txn.getTypeOf())))
+                .sorted(TRANSACTION_ORDER).toList();
 
         // Pre-load the existing allocations in one query rather than per transaction. Looking them up via the
         // repository (instead of txn.getAllocation()) also avoids the lazy inverse side being stale for the
@@ -111,7 +118,23 @@ public class WorkingCapitalLoanTransactionReprocessingServiceImpl implements Wor
 
         final List<PrincipalPayment> principalPayments = new ArrayList<>();
         final List<WorkingCapitalLoanTransactionAllocation> updatedAllocations = new ArrayList<>();
+        // Principal credited by over-refund CBRs ("Credit Principal"): the projected schedule must own the same
+        // increase in principal-to-be-paid that the balance's principalAdjustment captures, so the schedule and the
+        // balance stay in agreement.
+        BigDecimal creditedPrincipalTotal = BigDecimal.ZERO;
         for (final WorkingCapitalLoanTransaction txn : replayable) {
+            if (isCreditBalanceRefund(txn.getTypeOf())) {
+                // A CBR is an inverse-money-movement: it does not allocate to charges/principal buckets. Re-derive
+                // its outcome against the overpayment recomputed so far (its allocation row is left untouched). The
+                // consumed overpayment is fed to the schedule as a principal repayment on the CBR date, and the
+                // credited principal grosses up the schedule's disbursed amount below.
+                final CreditBalanceRefundResult cbr = replayCreditBalanceRefund(balance, txn.getTransactionAmount());
+                creditedPrincipalTotal = MathUtil.add(creditedPrincipalTotal, cbr.creditedPrincipal());
+                if (MathUtil.isGreaterThanZero(cbr.principalRepayment())) {
+                    principalPayments.add(new PrincipalPayment(txn.getTransactionDate(), cbr.principalRepayment()));
+                }
+                continue;
+            }
             final WorkingCapitalLoanPaymentAllocationProcessor.AllocationResult result = allocationProcessor.allocate(loan, balance,
                     charges, txn.getTransactionDate(), txn.getTransactionAmount());
             updatedAllocations.add(applyAllocation(txn, allocationsByTxnId.get(txn.getId()), result));
@@ -122,9 +145,10 @@ public class WorkingCapitalLoanTransactionReprocessingServiceImpl implements Wor
         chargeRepository.saveAll(charges);
         balanceRepository.saveAndFlush(balance);
 
-        // The amortization schedule depends only on the principal paid per day, which can shift when the principal
-        // portions are re-allocated; rebuild it from the recomputed portions.
-        amortizationScheduleWriteService.rebuildScheduleFromPrincipalPayments(loan, principalPayments);
+        // The amortization schedule depends on the principal paid per day (which can shift when the principal portions
+        // are re-allocated) and on any principal credited by an over-refund CBR, which is appended as new principal
+        // owed at the end of the schedule; rebuild it from the recomputed portions and the credited principal.
+        amortizationScheduleWriteService.rebuildScheduleFromPrincipalPayments(loan, principalPayments, creditedPrincipalTotal);
     }
 
     private WorkingCapitalLoanTransactionAllocation applyAllocation(final WorkingCapitalLoanTransaction txn,
@@ -142,5 +166,26 @@ public class WorkingCapitalLoanTransactionReprocessingServiceImpl implements Wor
 
     private boolean isRepaymentLike(final LoanTransactionType type) {
         return type == LoanTransactionType.REPAYMENT || type == LoanTransactionType.GOODWILL_CREDIT;
+    }
+
+    private boolean isCreditBalanceRefund(final LoanTransactionType type) {
+        return type == LoanTransactionType.CREDIT_BALANCE_REFUND;
+    }
+
+    private CreditBalanceRefundResult replayCreditBalanceRefund(final WorkingCapitalLoanBalance balance, final BigDecimal refundAmount) {
+        final BigDecimal fullRefund = MathUtil.nullToZero(refundAmount);
+        final BigDecimal overpayment = MathUtil.nullToZero(balance.getOverpaymentAmount());
+        final BigDecimal excessPrincipal = MathUtil.subtract(fullRefund, overpayment).max(BigDecimal.ZERO);
+        final BigDecimal overpaymentConsumed = MathUtil.subtract(fullRefund, excessPrincipal);
+        balance.setOverpaymentAmount(MathUtil.subtract(overpayment, overpaymentConsumed).max(BigDecimal.ZERO));
+        if (MathUtil.isGreaterThanZero(excessPrincipal)) {
+            balance.setPrincipalAdjustment(MathUtil.add(MathUtil.nullToZero(balance.getPrincipalAdjustment()), fullRefund));
+            balance.setPrincipalPaid(MathUtil.add(MathUtil.nullToZero(balance.getPrincipalPaid()), overpaymentConsumed));
+            return new CreditBalanceRefundResult(fullRefund, overpaymentConsumed);
+        }
+        return new CreditBalanceRefundResult(BigDecimal.ZERO, BigDecimal.ZERO);
+    }
+
+    private record CreditBalanceRefundResult(BigDecimal creditedPrincipal, BigDecimal principalRepayment) {
     }
 }

@@ -27,6 +27,7 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.Validate;
 import org.apache.fineract.infrastructure.core.service.DateUtils;
+import org.apache.fineract.infrastructure.core.service.MathUtil;
 import org.apache.fineract.organisation.monetary.data.CurrencyData;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.portfolio.workingcapitalloan.calc.ProjectedAmortizationScheduleCalculator;
@@ -228,11 +229,14 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
     }
 
     @Override
-    public void rebuildScheduleFromPrincipalPayments(final WorkingCapitalLoan loan, final List<PrincipalPayment> principalPayments) {
+    public void rebuildScheduleFromPrincipalPayments(final WorkingCapitalLoan loan, final List<PrincipalPayment> principalPayments,
+            final BigDecimal creditedPrincipalAmount) {
         Validate.notNull(loan, "loan must not be null");
         Validate.notNull(principalPayments, "principalPayments must not be null");
 
-        final BigDecimal disbursedAmount = resolveActualDisbursedAmount(loan);
+        // An over-refund CBR credits principal ("Credit Principal"): gross up the disbursed amount so the extra
+        // principal owed is appended at the end of the schedule, keeping it in agreement with the loan balance.
+        final BigDecimal disbursedAmount = resolveActualDisbursedAmount(loan).add(MathUtil.nullToZero(creditedPrincipalAmount));
         final LocalDate disbursementDate = resolveActualDisbursementDate(loan);
 
         final ProjectedAmortizationScheduleModel model = generateProjectedAmortizationScheduleModel(loan, disbursedAmount,
