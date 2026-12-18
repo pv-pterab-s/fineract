@@ -44,6 +44,7 @@ import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoa
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDelinquencyAction;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDelinquencyPauseUtils;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDelinquencyRangeSchedule;
+import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDelinquencyRangeScheduleEvaluationUtils;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDisbursementDetails;
 import org.apache.fineract.portfolio.workingcapitalloan.mapper.WorkingCapitalLoanDelinquencyRangeScheduleMapper;
 import org.apache.fineract.portfolio.workingcapitalloan.repository.WorkingCapitalLoanDelinquencyActionRepository;
@@ -80,7 +81,8 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
         }
 
         final EffectiveDelinquencyRescheduleParams params = resolveEffectiveRescheduleParams(loan.getId(), rule);
-        final LocalDate toDate = calculateToDate(fromDate, params.frequency(), params.frequencyType());
+        final LocalDate toDate = WorkingCapitalLoanDelinquencyRangeScheduleEvaluationUtils.calculateToDate(fromDate, params.frequency(),
+                params.frequencyType());
         final WorkingCapitalLoanDelinquencyRangeSchedule period = buildPeriod(loan, 1, fromDate, toDate,
                 calculateExpectedAmount(loan, params));
 
@@ -113,7 +115,8 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
         WorkingCapitalLoanDelinquencyRangeSchedule latestPeriod = latestPeriodOpt.get();
         while (!latestPeriod.getToDate().isAfter(businessDate)) {
             final LocalDate newFromDate = latestPeriod.getToDate().plusDays(1);
-            final LocalDate newToDate = calculateToDate(newFromDate, params.frequency(), params.frequencyType());
+            final LocalDate newToDate = WorkingCapitalLoanDelinquencyRangeScheduleEvaluationUtils.calculateToDate(newFromDate,
+                    params.frequency(), params.frequencyType());
             final WorkingCapitalLoanDelinquencyRangeSchedule nextPeriod = buildPeriod(loan, latestPeriod.getPeriodNumber() + 1, newFromDate,
                     newToDate, expectedAmount);
             applyRecordedPauses(nextPeriod, loan);
@@ -310,7 +313,7 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
     }
 
     @Override
-    public void rescheduleMinimumPayment(final WorkingCapitalLoan loan) {
+    public void rescheduleMinimumPayment(final WorkingCapitalLoan loan, final WorkingCapitalLoanDelinquencyAction action) {
         final LocalDate businessDate = DateUtils.getBusinessLocalDate();
         final DelinquencyMinimumPaymentPeriodAndRule rule = getMinimumPaymentRule(loan);
         if (rule == null) {
@@ -319,6 +322,7 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
         }
         final EffectiveDelinquencyRescheduleParams params = resolveEffectiveRescheduleParams(loan.getId(), rule);
         final BigDecimal newExpectedAmount = calculateExpectedAmount(loan, params);
+        final boolean frequencyChanged = action.getFrequency() != null;
 
         final List<WorkingCapitalLoanDelinquencyRangeSchedule> periods = loanDelinquencyRangeScheduleRepository
                 .findByLoanIdOrderByPeriodNumberAsc(loan.getId());
@@ -327,7 +331,7 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
         final List<WorkingCapitalLoanDelinquencyRangeSchedule> futurePeriods = new ArrayList<>();
 
         for (final WorkingCapitalLoanDelinquencyRangeSchedule period : periods) {
-            if (period.getMinPaymentCriteriaMet() != null) {
+            if (period.getMinPaymentCriteriaMet() != null || Boolean.TRUE.equals(period.getReset())) {
                 continue;
             }
             final boolean isCurrent = !period.getFromDate().isAfter(businessDate) && !period.getToDate().isBefore(businessDate);
@@ -335,6 +339,10 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
 
             if (isCurrent) {
                 currentPeriod = period;
+                if (frequencyChanged) {
+                    period.setToDate(WorkingCapitalLoanDelinquencyRangeScheduleEvaluationUtils.calculateToDate(period.getFromDate(),
+                            params.frequency(), params.frequencyType()));
+                }
                 period.setBaseExpectedAmount(newExpectedAmount);
             } else if (isFuture) {
                 futurePeriods.add(period);
@@ -469,15 +477,6 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
             return null;
         }
         return minimumPaymentPeriodAndRuleRepository.findByBucketId(bucket.getId()).orElse(null);
-    }
-
-    private LocalDate calculateToDate(LocalDate fromDate, Integer frequency, DelinquencyFrequencyType frequencyType) {
-        return switch (frequencyType) {
-            case DAYS -> fromDate.plusDays(frequency - 1);
-            case WEEKS -> fromDate.plusWeeks(frequency).minusDays(1);
-            case MONTHS -> fromDate.plusMonths(frequency).minusDays(1);
-            case YEARS -> fromDate.plusYears(frequency).minusDays(1);
-        };
     }
 
     private BigDecimal calculateExpectedAmount(final WorkingCapitalLoan loan, final EffectiveDelinquencyRescheduleParams params) {
@@ -630,7 +629,8 @@ public class WorkingCapitalLoanDelinquencyRangeScheduleServiceImpl implements Wo
         LocalDate fromDate = currentPeriod.getToDate().plusDays(1);
 
         for (final WorkingCapitalLoanDelinquencyRangeSchedule period : existingFuturePeriods) {
-            final LocalDate toDate = calculateToDate(fromDate, frequency, frequencyType);
+            final LocalDate toDate = WorkingCapitalLoanDelinquencyRangeScheduleEvaluationUtils.calculateToDate(fromDate, frequency,
+                    frequencyType);
             periodNumber++;
 
             period.setPeriodNumber(periodNumber);

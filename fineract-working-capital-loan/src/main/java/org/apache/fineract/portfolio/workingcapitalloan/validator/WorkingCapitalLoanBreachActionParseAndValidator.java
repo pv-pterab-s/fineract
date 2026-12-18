@@ -38,6 +38,7 @@ import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.fineract.infrastructure.core.api.JsonCommand;
+import org.apache.fineract.infrastructure.core.data.ApiParameterError;
 import org.apache.fineract.infrastructure.core.data.DataValidatorBuilder;
 import org.apache.fineract.infrastructure.core.serialization.FromJsonHelper;
 import org.apache.fineract.infrastructure.core.serialization.JsonParserHelper;
@@ -46,6 +47,7 @@ import org.apache.fineract.infrastructure.core.validator.ParseAndValidator;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoan;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachAction;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachActionType;
+import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachPauseUtils;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachSchedule;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachScheduleEvaluationUtils;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDisbursementDetails;
@@ -385,23 +387,11 @@ public class WorkingCapitalLoanBreachActionParseAndValidator extends ParseAndVal
             return;
         }
         final boolean overlaps = existing.stream().filter(action -> WorkingCapitalLoanBreachActionType.PAUSE.equals(action.getAction()))
-                .anyMatch(pause -> isOverlapping(startDate, endDate, pause.getStartDate(), effectivePauseEnd(pause, existing)));
+                .anyMatch(pause -> WorkingCapitalLoanBreachPauseUtils.inclusivePausePeriodsOverlap(startDate, endDate, pause.getStartDate(),
+                        WorkingCapitalLoanBreachPauseUtils.resolveEffectivePauseEnd(pause, existing)));
         if (overlaps) {
             dataValidator.reset().failWithCodeNoParameterAddedToErrorCode("overlapping.pause.periods");
         }
-    }
-
-    private LocalDate effectivePauseEnd(final WorkingCapitalLoanBreachAction pause, final List<WorkingCapitalLoanBreachAction> existing) {
-        // A resumed pause effectively ends on the (inclusive) resume date, so a later pause may start the next day
-        return existing.stream().filter(action -> WorkingCapitalLoanBreachActionType.RESUME.equals(action.getAction()))
-                .map(WorkingCapitalLoanBreachAction::getStartDate)
-                .filter(resumeDate -> !pause.getStartDate().isAfter(resumeDate) && !resumeDate.isAfter(pause.getEndDate()))
-                .min(LocalDate::compareTo).orElse(pause.getEndDate());
-    }
-
-    private boolean isOverlapping(final LocalDate startDate, final LocalDate endDate, final LocalDate otherStart,
-            final LocalDate otherEnd) {
-        return !startDate.isAfter(otherEnd) && !otherStart.isAfter(endDate);
     }
 
     private void validateReschedule(final WorkingCapitalLoanBreachAction action, final WorkingCapitalLoan workingCapitalLoan,
@@ -420,7 +410,39 @@ public class WorkingCapitalLoanBreachActionParseAndValidator extends ParseAndVal
         }
         if (hasFrequencyGroup) {
             validateFrequencyGroupProvided(action, dataValidator);
+            if (action.getFrequency() != null && action.getFrequency() > 0 && action.getFrequencyType() != null) {
+                validateFrequencyDoesNotEndBeforeBusinessDate(action, workingCapitalLoan, dataValidator);
+            }
         }
+    }
+
+    /**
+     * Mirrors the current-period re-dating performed by the breach schedule service on reschedule: the new period end
+     * date is {@code fromDate + newFrequency} and any pauses are ignored, so a frequency change whose resulting end
+     * date falls before the current business date is rejected.
+     */
+    private void validateFrequencyDoesNotEndBeforeBusinessDate(final WorkingCapitalLoanBreachAction action,
+            final WorkingCapitalLoan workingCapitalLoan, final DataValidatorBuilder dataValidator) {
+        final LocalDate businessDate = DateUtils.getBusinessLocalDate();
+        final List<WorkingCapitalLoanBreachSchedule> periods = breachScheduleRepository
+                .findByLoanIdOrderByPeriodNumberAsc(workingCapitalLoan.getId());
+        final Optional<WorkingCapitalLoanBreachSchedule> currentPeriod = periods.stream().filter(period -> period.getBreach() == null)
+                .filter(period -> !period.getFromDate().isAfter(businessDate) && !period.getToDate().isBefore(businessDate)).findFirst();
+        if (currentPeriod.isEmpty()) {
+            return;
+        }
+        final LocalDate candidateToDate = WorkingCapitalLoanBreachScheduleEvaluationUtils.calculateToDate(currentPeriod.get().getFromDate(),
+                action.getFrequency(), action.getFrequencyType());
+        if (candidateToDate.isBefore(businessDate)) {
+            failGeneralValidation(dataValidator, "reschedule.frequency.results.endDate.before.businessDate",
+                    "Frequency change results a breach period endDate before current businessDate is not allowed");
+        }
+    }
+
+    private void failGeneralValidation(final DataValidatorBuilder dataValidator, final String errorCodeSuffix,
+            final String defaultUserMessage) {
+        dataValidator.getDataValidationErrors().add(
+                ApiParameterError.generalError("validation.msg.workingCapitalLoanBreachAction." + errorCodeSuffix, defaultUserMessage));
     }
 
     private void validateLoanIsDisbursed(final WorkingCapitalLoan workingCapitalLoan, final DataValidatorBuilder dataValidator) {

@@ -30,6 +30,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.fineract.infrastructure.core.api.JsonCommand;
@@ -47,6 +48,7 @@ import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoa
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDelinquencyAction;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDelinquencyPauseUtils;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDelinquencyRangeSchedule;
+import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDelinquencyRangeScheduleEvaluationUtils;
 import org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanDisbursementDetails;
 import org.apache.fineract.portfolio.workingcapitalloan.repository.WorkingCapitalLoanDelinquencyActionRepository;
 import org.apache.fineract.portfolio.workingcapitalloan.repository.WorkingCapitalLoanDelinquencyRangeScheduleRepository;
@@ -249,6 +251,33 @@ public class WorkingCapitalLoanDelinquencyActionParseAndValidator extends ParseA
         }
         if (hasFrequencyGroup) {
             validateFrequencyGroupProvided(action, dataValidator);
+            if (action.getFrequency() != null && action.getFrequency() > 0 && action.getFrequencyType() != null) {
+                validateFrequencyDoesNotEndBeforeBusinessDate(action, workingCapitalLoan, dataValidator);
+            }
+        }
+    }
+
+    /**
+     * Mirrors the current-period re-dating performed by the range schedule service on reschedule: the new period end
+     * date is {@code fromDate + newFrequency} and any pauses are ignored, so a frequency change whose resulting end
+     * date falls before the current business date is rejected.
+     */
+    private void validateFrequencyDoesNotEndBeforeBusinessDate(final WorkingCapitalLoanDelinquencyAction action,
+            final WorkingCapitalLoan workingCapitalLoan, final DataValidatorBuilder dataValidator) {
+        final LocalDate businessDate = DateUtils.getBusinessLocalDate();
+        final List<WorkingCapitalLoanDelinquencyRangeSchedule> periods = rangeScheduleRepository
+                .findByLoanIdOrderByPeriodNumberAsc(workingCapitalLoan.getId());
+        final Optional<WorkingCapitalLoanDelinquencyRangeSchedule> currentPeriod = periods.stream()
+                .filter(period -> period.getMinPaymentCriteriaMet() == null && !Boolean.TRUE.equals(period.getReset()))
+                .filter(period -> !period.getFromDate().isAfter(businessDate) && !period.getToDate().isBefore(businessDate)).findFirst();
+        if (currentPeriod.isEmpty()) {
+            return;
+        }
+        final LocalDate candidateToDate = WorkingCapitalLoanDelinquencyRangeScheduleEvaluationUtils
+                .calculateToDate(currentPeriod.get().getFromDate(), action.getFrequency(), action.getFrequencyType());
+        if (candidateToDate.isBefore(businessDate)) {
+            failGeneralValidation(dataValidator, "reschedule.frequency.results.endDate.before.businessDate",
+                    "Frequency change results a delinquency period endDate before current businessDate is not allowed");
         }
     }
 
