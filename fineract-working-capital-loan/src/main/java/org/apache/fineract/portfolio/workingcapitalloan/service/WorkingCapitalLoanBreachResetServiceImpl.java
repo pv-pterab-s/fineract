@@ -91,8 +91,7 @@ public class WorkingCapitalLoanBreachResetServiceImpl implements WorkingCapitalL
 
     @Override
     public void undoResetBreach(final WorkingCapitalLoan loan, final WorkingCapitalLoanBreachAction undoResetAction) {
-        final WorkingCapitalLoanBreachAction latestReset = activeBreachResetResolver
-                .findLatestActiveReset(loan.getId(), undoResetAction.getId()).orElseThrow();
+        final WorkingCapitalLoanBreachAction latestReset = activeBreachResetResolver.findLatestReset(loan.getId()).orElseThrow();
         final Long latestResetId = latestReset.getId();
 
         final List<WorkingCapitalLoanBreachResetHistory> resetHistory = breachResetHistoryRepository

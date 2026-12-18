@@ -41,4 +41,33 @@ public interface WorkingCapitalLoanBreachActionRepository extends JpaRepository<
             """)
     boolean isBreachDisabledAsOf(@Param("loanId") Long loanId, @Param("date") LocalDate date);
 
+    @Query("""
+            select resetAction from WorkingCapitalLoanBreachAction resetAction
+            where resetAction.workingCapitalLoan.id = :workingCapitalLoanId
+            and resetAction.action = org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachActionType.RESET
+            and resetAction.id = (
+                select max(latestReset.id) from WorkingCapitalLoanBreachAction latestReset
+                where latestReset.workingCapitalLoan.id = :workingCapitalLoanId
+                and latestReset.action = org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachActionType.RESET
+            )
+            and not exists (
+                select undoResetAction.id from WorkingCapitalLoanBreachAction undoResetAction
+                where undoResetAction.workingCapitalLoan.id = :workingCapitalLoanId
+                and undoResetAction.action = org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachActionType.UNDO_RESET
+                and undoResetAction.id > resetAction.id
+            )
+            """)
+    Optional<WorkingCapitalLoanBreachAction> findLatestActiveReset(@Param("workingCapitalLoanId") Long workingCapitalLoanId);
+
+    @Query("""
+            select resetAction from WorkingCapitalLoanBreachAction resetAction
+            where resetAction.workingCapitalLoan.id = :workingCapitalLoanId
+            and resetAction.action = org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachActionType.RESET
+            and resetAction.id = (
+                select max(latestReset.id) from WorkingCapitalLoanBreachAction latestReset
+                where latestReset.workingCapitalLoan.id = :workingCapitalLoanId
+                and latestReset.action = org.apache.fineract.portfolio.workingcapitalloan.domain.WorkingCapitalLoanBreachActionType.RESET
+            )
+            """)
+    Optional<WorkingCapitalLoanBreachAction> findLatestReset(@Param("workingCapitalLoanId") Long workingCapitalLoanId);
 }
